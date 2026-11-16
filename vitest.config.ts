@@ -26,6 +26,13 @@ export default defineConfig({
     // "unable to find element" message -- which reads as a random flake in a different test
     // each run. The headroom does not make any assertion more lenient.
     testTimeout: 15000,
+    // Node 25+ defines its own `localStorage` global, which is `undefined` unless Node runs
+    // with --localstorage-file. That empty global hides jsdom's localStorage, so every test
+    // that touches it fails with "Cannot read properties of undefined". Turning Node's Web
+    // Storage off lets jsdom's localStorage through. Older Node lacks the flag and gets none.
+    execArgv: process.allowedNodeEnvironmentFlags.has("--no-experimental-webstorage")
+      ? ["--no-experimental-webstorage"]
+      : [],
     environmentMatchGlobs: [
       ["electron/main/**", "node"],
     ],
