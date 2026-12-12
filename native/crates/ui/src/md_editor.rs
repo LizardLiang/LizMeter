@@ -380,16 +380,9 @@ impl MarkdownEditor {
             return;
         }
         let at = at.min(self.buf.content().len());
-        let mut insert = String::new();
-        let mut marks = Vec::new();
-        for (name, _) in &files {
-            if !insert.is_empty() {
-                insert.push('\n');
-            }
-            let from = at + insert.len();
-            insert.push_str(&md_edit::upload_placeholder(name));
-            marks.push((from, at + insert.len()));
-        }
+        let names: Vec<String> = files.iter().map(|(n, _)| n.clone()).collect();
+        let (insert, ranges) = md_edit::upload_insert(self.buf.content(), at, &names);
+        let marks: Vec<(usize, usize)> = ranges.into_iter().map(|r| (at + r.start, at + r.end)).collect();
         self.edit(cx, |b| b.replace(Some(at..at), &insert, EditKind::Other));
         let mut requests = Vec::new();
         for ((name, source), (from, to)) in files.into_iter().zip(marks) {

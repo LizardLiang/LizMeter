@@ -207,6 +207,24 @@ pub fn upload_placeholder(file_name: &str) -> String {
     format!("{PLACEHOLDER_PREFIX}{}...]()", escape_link_text(file_name))
 }
 
+/// The text inserted at `at` for files being uploaded, and each placeholder's range in it.
+/// Each placeholder gets a line of its own and the insert ends with a line break, so the caret
+/// lands below the images: the line under the caret shows its source, the others render.
+pub fn upload_insert(text: &str, at: usize, names: &[String]) -> (String, Vec<Range<usize>>) {
+    let mut insert = String::new();
+    if at > 0 && text.as_bytes().get(at - 1) != Some(&b'\n') {
+        insert.push('\n');
+    }
+    let mut ranges = Vec::new();
+    for name in names {
+        let from = insert.len();
+        insert.push_str(&upload_placeholder(name));
+        ranges.push(from..insert.len());
+        insert.push('\n');
+    }
+    (insert, ranges)
+}
+
 /// Markdown for a stored attachment: an image embeds, anything else links.
 pub fn embed_markdown(file_name: &str, url: &str, is_image: bool) -> String {
     let t = escape_link_text(file_name);
@@ -219,6 +237,53 @@ mod tests {
 
     fn apply(text: &str, e: &Edit) -> String {
         format!("{}{}{}", &text[..e.range.start], e.insert, &text[e.range.end..])
+    }
+
+    /// Pastes `names` into `text` at `at`, settles every placeholder with an image embed, and
+    /// returns the result plus where the caret ends up.
+    fn paste_and_settle(text: &str, at: usize, names: &[&str]) -> (String, usize) {
+        let names: Vec<String> = names.iter().map(|s| s.to_string()).collect();
+        let (insert, ranges) = upload_insert(text, at, &names);
+        let mut doc = format!("{}{}{}", &text[..at], insert, &text[at..]);
+        let mut caret = at + insert.len();
+        for (r, name) in ranges.iter().zip(&names).rev() {
+            let embed = embed_markdown(name, &format!("app-media://attachments/{name}"), true);
+            let (from, to) = (at + r.start, at + r.end);
+            doc.replace_range(from..to, &embed);
+            caret = caret + embed.len() - (to - from);
+        }
+        (doc, caret)
+    }
+
+    fn rendered_images(doc: &str, caret: usize) -> usize {
+        crate::md_preview::live_preview_ranges(doc, &[caret..caret], None)
+            .iter()
+            .filter(|p| p.widget_src.is_some())
+            .count()
+    }
+
+    #[test]
+    fn a_pasted_image_gets_its_own_line_and_the_caret_goes_below_it() {
+        let (insert, ranges) = upload_insert("note", 4, &["image.png".to_string()]);
+        assert_eq!(insert, "\n![uploading image.png...]()\n");
+        assert_eq!(&insert[ranges[0].clone()], "![uploading image.png...]()");
+        let (insert, _) = upload_insert("note\n", 5, &["a.png".to_string(), "b.png".to_string()]);
+        assert_eq!(insert, "![uploading a.png...]()\n![uploading b.png...]()\n");
+    }
+
+    #[test]
+    fn a_pasted_image_renders_without_moving_the_caret() {
+        let (doc, caret) = paste_and_settle("note", 4, &["shot.png"]);
+        assert_eq!(rendered_images(&doc, caret), 1);
+        let (doc, caret) = paste_and_settle("", 0, &["a.png", "b.png"]);
+        assert_eq!(rendered_images(&doc, caret), 2);
+    }
+
+    #[test]
+    fn an_image_on_the_caret_line_shows_its_source() {
+        // The old insert left the caret right after the embed: no preview until it moved away.
+        let doc = "note![shot.png](app-media://attachments/shot.png)";
+        assert_eq!(rendered_images(doc, doc.len()), 0);
     }
 
     #[test]
