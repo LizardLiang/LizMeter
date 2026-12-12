@@ -1,7 +1,7 @@
 //! `TodoEditDialog.tsx`: the create dialog for a new todo. Editing an existing one happens on the
 //! detail page.
 
-use super::todo_attachments::TodoAttachments;
+use super::todo_attachments::{embed_link, read_source, TodoAttachments};
 use super::todo_fields::*;
 use super::todo_picker::{PickerEvent, PickerMode, TodoPicker};
 use super::todo_widgets::*;
@@ -9,8 +9,8 @@ use crate::select::SelectEvent;
 use crate::ui::*;
 use gpui::*;
 use lizmeter_core::*;
-use lizmeter_services::Services;
-use lizmeter_ui::md_editor::{MarkdownEditor, MdEvent, MdMode, MdVariant};
+use lizmeter_services::{Services, StagedAttachment};
+use lizmeter_ui::md_editor::{AttachRequest, MarkdownEditor, MdEvent, MdMode, MdVariant};
 use lizmeter_ui::scrollbar::{self, BarStyle};
 use lizmeter_ui::text_input::{TextField, TextFieldEvent};
 use std::rc::Rc;
@@ -35,6 +35,8 @@ pub struct TodoEditDialog {
     notes: Entity<MarkdownEditor>,
     notes_modal: Option<Entity<MarkdownEditor>>,
     attachments: Entity<TodoAttachments>,
+    /// Files pasted or dropped into the notes before the todo exists; attached on Create.
+    staged: Vec<StagedUpload>,
     fields: FormFields,
     state_id: i64,
     priority: i64,
@@ -45,6 +47,17 @@ pub struct TodoEditDialog {
     picker: Option<Entity<TodoPicker>>,
     error: Option<String>,
     focus: FocusHandle,
+}
+
+/// A pasted file stored as a blob; its attachment row waits for the todo.
+struct StagedUpload {
+    info: StagedAttachment,
+    data: Vec<u8>,
+}
+
+/// The staged files whose URL is still in the notes; one that was edited out is not attached.
+fn staged_to_attach<'a>(staged: &'a [StagedUpload], notes: &str) -> Vec<&'a StagedUpload> {
+    staged.iter().filter(|s| notes.contains(&s.info.url)).collect()
 }
 
 /// The state a new todo starts in: the group it was added from, else the workflow default.
@@ -83,6 +96,7 @@ impl TodoEditDialog {
             e.set_expandable(true, cx);
             e.set_title("Edit Notes", cx);
             e.set_todo_id(None);
+            e.set_uploads_without_todo(true);
             let resolver = svc.image_resolver();
             e.set_image_resolver(Rc::new(move |u| resolver(u)));
             e
@@ -148,6 +162,7 @@ impl TodoEditDialog {
             notes,
             notes_modal: None,
             attachments,
+            staged: vec![],
             fields,
             state_id,
             priority: 0,
@@ -196,7 +211,7 @@ impl TodoEditDialog {
         self.picker.is_some() || self.notes_modal.is_some()
     }
 
-    fn on_notes_event(&mut self, _: &Entity<MarkdownEditor>, ev: &MdEvent, window: &mut Window, cx: &mut Context<Self>) {
+    fn on_notes_event(&mut self, editor: &Entity<MarkdownEditor>, ev: &MdEvent, window: &mut Window, cx: &mut Context<Self>) {
         match ev {
             MdEvent::Submit => self.submit(window, cx),
             MdEvent::Escape => cx.emit(EditEvent::Close),
@@ -206,6 +221,7 @@ impl TodoEditDialog {
                 let modal = cx.new(|cx| {
                     let mut e = MarkdownEditor::new(&text, "Markdown supported", MdVariant::Fill, MdMode::Modal, window, cx);
                     e.set_title("Edit Notes", cx);
+                    e.set_uploads_without_todo(true);
                     e.set_image_resolver(Rc::new(move |u| resolver(u)));
                     e
                 });
@@ -220,8 +236,26 @@ impl TodoEditDialog {
                 self.close_modal(window, cx);
             }
             MdEvent::ModalCancel => self.close_modal(window, cx),
+            MdEvent::Attach(req) => {
+                let (insert, failed) = match self.stage_upload(req) {
+                    Ok(md) => (md, None),
+                    Err(e) => (String::new(), Some(e)),
+                };
+                editor.update(cx, |n, cx| n.settle_upload(req.upload, &insert, cx));
+                self.error = failed;
+                cx.notify();
+            }
             _ => {}
         }
+    }
+
+    /// Stores the file as a blob and remembers it for Create; the result is the markdown for the notes.
+    fn stage_upload(&mut self, req: &AttachRequest) -> Result<String, String> {
+        let (data, mime) = read_source(&req.source)?;
+        let info = self.svc.stage_attachment(&data, &req.name, &mime).map_err(|e| e.to_string())?;
+        let md = embed_link(info.kind, &info.file_name, &info.url);
+        self.staged.push(StagedUpload { info, data });
+        Ok(md)
     }
 
     fn close_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -292,6 +326,18 @@ impl TodoEditDialog {
         Ok(ids)
     }
 
+    /// Gives the new todo a real attachment row for each staged file its notes still show. A failure
+    /// is logged: the todo exists, and the notes already render the image.
+    fn attach_staged(&self, todo_id: i64, cx: &App) {
+        let notes = self.notes.read(cx).text();
+        for s in staged_to_attach(&self.staged, notes) {
+            let input = AddTodoAttachmentBufferInput { todo_id, file_name: s.info.file_name.clone(), mime_type: s.info.mime_type.clone(), data: s.data.clone() };
+            if let Err(e) = self.svc.add_attachment_buffer(&input) {
+                eprintln!("[todo] could not attach {}: {e}", s.info.file_name);
+            }
+        }
+    }
+
     fn submit(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
         if !self.can_submit(cx) {
             return;
@@ -315,6 +361,7 @@ impl TodoEditDialog {
         })();
         match result {
             Ok(todo) => {
+                self.attach_staged(todo.id, cx);
                 cx.emit(EditEvent::Created(todo.id));
                 cx.emit(EditEvent::Close);
             }
@@ -453,8 +500,24 @@ pub fn notes_modal_layer(modal: Entity<MarkdownEditor>) -> impl IntoElement {
 
 #[cfg(test)]
 mod tests {
-    use super::{dates_invalid, initial_state_id};
-    use lizmeter_core::TodoState;
+    use super::{dates_invalid, initial_state_id, staged_to_attach, StagedUpload};
+    use lizmeter_core::{TodoAttachmentKind, TodoState};
+    use lizmeter_services::StagedAttachment;
+
+    fn staged(name: &str) -> StagedUpload {
+        let url = format!("app-media://attachments/{name}.png");
+        let info = StagedAttachment { url, kind: TodoAttachmentKind::Image, sha256: name.into(), ext: "png".into(), size_bytes: 1, mime_type: "image/png".into(), file_name: format!("{name}.png") };
+        StagedUpload { info, data: vec![1] }
+    }
+
+    #[test]
+    fn only_staged_files_still_in_the_notes_are_attached() {
+        let all = [staged("aa"), staged("bb")];
+        let notes = "text ![aa.png](app-media://attachments/aa.png) more";
+        let kept: Vec<_> = staged_to_attach(&all, notes).iter().map(|s| s.info.sha256.as_str()).collect();
+        assert_eq!(kept, ["aa"]);
+        assert!(staged_to_attach(&all, "").is_empty());
+    }
 
     fn state(id: i64, default: bool) -> TodoState {
         TodoState { id, label: format!("s{id}"), color: "#7aa2f7".into(), position: id, is_completed: false, is_default: default, created_at: String::new() }

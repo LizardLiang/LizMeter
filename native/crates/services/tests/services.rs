@@ -587,3 +587,37 @@ fn startup_prompt_text_and_buttons_match_electron() {
         )
     );
 }
+
+#[test]
+fn staging_stores_the_blob_without_a_row_and_a_later_attach_reuses_it() {
+    let r = rig();
+    let bytes = vec![137u8, 80, 78, 71, 1, 2, 3];
+    let staged = r.svc.stage_attachment(&bytes, "shot.png", "image/png").unwrap();
+    assert_eq!(staged.url, format!("app-media://attachments/{}.png", staged.sha256));
+    assert_eq!(staged.kind, lizmeter_core::TodoAttachmentKind::Image);
+    assert_eq!((staged.size_bytes, staged.mime_type.as_str(), staged.file_name.as_str()), (7, "image/png", "shot.png"));
+    let blobs = || std::fs::read_dir(r.svc.data_dir().join("attachments")).unwrap().count();
+    assert_eq!(blobs(), 1);
+
+    let todo = r.svc.create_todo(&lizmeter_core::CreateTodoInput { title: "t".into(), ..Default::default() }).unwrap();
+    assert!(r.svc.list_attachments(todo.id).unwrap().is_empty(), "staging created no row");
+
+    let row = r
+        .svc
+        .add_attachment_buffer(&lizmeter_core::AddTodoAttachmentBufferInput {
+            todo_id: todo.id,
+            file_name: staged.file_name.clone(),
+            mime_type: staged.mime_type.clone(),
+            data: bytes,
+        })
+        .unwrap();
+    assert_eq!(row.url, staged.url);
+    assert_eq!(blobs(), 1, "the same bytes cost one file");
+}
+
+#[test]
+fn staging_refuses_what_attaching_refuses() {
+    let r = rig();
+    assert!(r.svc.stage_attachment(&[], "a.png", "").is_err());
+    assert!(r.svc.stage_attachment(b"<svg/>", "a.svg", "").is_err());
+}

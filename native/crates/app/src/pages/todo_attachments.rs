@@ -49,17 +49,26 @@ pub fn file_extension(name: &str) -> &str {
 
 /// Images embed, everything else links; both point at the same app-media URL.
 pub fn embed_markdown(a: &TodoAttachment) -> String {
-    let prefix = if a.kind == TodoAttachmentKind::Image { "!" } else { "" };
-    format!("{prefix}[{}]({})", a.file_name, a.url)
+    embed_link(a.kind, &a.file_name, &a.url)
+}
+
+pub fn embed_link(kind: TodoAttachmentKind, file_name: &str, url: &str) -> String {
+    let prefix = if kind == TodoAttachmentKind::Image { "!" } else { "" };
+    format!("{prefix}[{file_name}]({url})")
+}
+
+/// The bytes of a pasted or dropped file, and its MIME type (empty when only a path is known).
+pub fn read_source(source: &FileSource) -> Result<(Vec<u8>, String), String> {
+    match source {
+        FileSource::Path(p) => Ok((std::fs::read(p).map_err(|e| e.to_string())?, String::new())),
+        FileSource::Bytes { data, mime } => Ok((data.clone(), mime.clone())),
+    }
 }
 
 /// Stores a pasted or dropped file for `todo_id`; the result is the markdown that replaces the
 /// editor's placeholder.
 pub fn store_upload(svc: &Services, todo_id: i64, req: &AttachRequest) -> Result<String, String> {
-    let (data, mime) = match &req.source {
-        FileSource::Path(p) => (std::fs::read(p).map_err(|e| e.to_string())?, String::new()),
-        FileSource::Bytes { data, mime } => (data.clone(), mime.clone()),
-    };
+    let (data, mime) = read_source(&req.source)?;
     let input = AddTodoAttachmentBufferInput { todo_id, file_name: req.name.clone(), mime_type: mime, data };
     svc.add_attachment_buffer(&input).map(|a| embed_markdown(&a)).map_err(|e| e.to_string())
 }

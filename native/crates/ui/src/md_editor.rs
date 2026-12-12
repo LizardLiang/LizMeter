@@ -26,8 +26,6 @@ pub fn bind_keys(cx: &mut App) {
 
 /// Hard cap on the note length, the same constant as `NOTES_MAX_LENGTH` in `src/shared/types.ts`.
 pub const NOTES_MAX_LENGTH: usize = 32_000;
-/// Shown when a file arrives before the todo exists.
-pub const CREATE_FIRST_HINT: &str = "Create this todo first, then attach files.";
 /// Tallest an image may render, in px (`IMAGE_MAX_HEIGHT_PX`).
 const IMAGE_MAX_HEIGHT: f32 = 320.0;
 
@@ -121,6 +119,11 @@ struct UploadMark {
     to: usize,
 }
 
+/// Whether a pasted or dropped file starts an upload: the todo exists, or the host stores files first.
+pub fn accepts_uploads(todo_id: Option<i64>, uploads_without_todo: bool) -> bool {
+    todo_id.is_some() || uploads_without_todo
+}
+
 pub struct MarkdownEditor {
     focus: FocusHandle,
     buf: TextBuffer,
@@ -131,6 +134,7 @@ pub struct MarkdownEditor {
     expandable: bool,
     title: SharedString,
     todo_id: Option<i64>,
+    uploads_without_todo: bool,
     model: Option<Arc<DocModel>>,
     rev: u64,
     images: HashMap<String, ImgState>,
@@ -175,6 +179,7 @@ impl MarkdownEditor {
             expandable: false,
             title: "Edit Notes".into(),
             todo_id: None,
+            uploads_without_todo: false,
             model: None,
             rev: 0,
             images: HashMap::new(),
@@ -233,9 +238,14 @@ impl MarkdownEditor {
         cx.notify();
     }
 
-    /// `None` is create mode: a dropped file is refused with a hint (there is no row to attach to).
+    /// `None` is create mode: unless `set_uploads_without_todo` is on, a dropped file is refused with a hint.
     pub fn set_todo_id(&mut self, todo_id: Option<i64>) {
         self.todo_id = todo_id;
+    }
+
+    /// A host that stores files before the todo exists takes pastes and drops with no todo id.
+    pub fn set_uploads_without_todo(&mut self, on: bool) {
+        self.uploads_without_todo = on;
     }
 
     /// Resolves relative image destinations against `base`.
@@ -365,10 +375,10 @@ impl MarkdownEditor {
         if files.is_empty() || self.disabled {
             return;
         }
-        let Some(_) = self.todo_id else {
-            self.show_hint(CREATE_FIRST_HINT, cx);
+        if !accepts_uploads(self.todo_id, self.uploads_without_todo) {
+            self.show_hint("Create this todo first, then attach files.", cx);
             return;
-        };
+        }
         let at = at.min(self.buf.content().len());
         let mut insert = String::new();
         let mut marks = Vec::new();

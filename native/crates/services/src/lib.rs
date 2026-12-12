@@ -27,7 +27,7 @@ pub use startup::{ensure_data_dir_available, missing_data_dir_prompt, DataDirCho
 use claude_tracker::{ClaudeTracker, PollOutput, ScanResult};
 use error::fail;
 use lizmeter_core::*;
-use lizmeter_db::attachment_url::{attachment_kind_for_ext, ext_from_file_name};
+use lizmeter_db::attachment_url::{attachment_kind_for_ext, attachment_url, ext_from_file_name};
 use lizmeter_db::data_location::{DataLocation, MoveDataResult, MoveOptions};
 use lizmeter_db::{is_sync_enabled, CreateTodoAttachmentInput, Database};
 use lizmeter_sync::pending_action::PendingSyncAction;
@@ -37,6 +37,19 @@ use os::Host;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
+
+/// A blob stored ahead of its attachment row; see [`Services::stage_attachment`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StagedAttachment {
+    /// The `app-media://` URL the notes embed.
+    pub url: String,
+    pub kind: TodoAttachmentKind,
+    pub sha256: String,
+    pub ext: String,
+    pub size_bytes: u64,
+    pub mime_type: String,
+    pub file_name: String,
+}
 
 /// `Number.parseInt(s, 10)`: the leading integer, or `None` for NaN.
 fn leading_int(s: &str) -> Option<i64> {
@@ -305,6 +318,23 @@ impl Services {
                 size_bytes: stored.size_bytes as i64,
                 kind: Some(attachment_kind_for_ext(&stored.ext)),
             })?)
+        })
+    }
+
+    /// Writes the bytes as a blob with no attachment row, for a todo that does not exist yet. The
+    /// URL is what the notes embed; attach the same bytes with `add_attachment_buffer` once the todo
+    /// exists. A blob never attached is swept at the next startup.
+    pub fn stage_attachment(&self, bytes: &[u8], file_name: &str, mime_type: &str) -> Result<StagedAttachment> {
+        let stored = attachments::store_buffer(&self.data_dir(), bytes, file_name)?;
+        let mime_type = if mime_type.is_empty() { attachments::mime_type_for_ext(&stored.ext).to_string() } else { mime_type.to_string() };
+        Ok(StagedAttachment {
+            url: attachment_url(&stored.sha256, &stored.ext),
+            kind: attachment_kind_for_ext(&stored.ext),
+            sha256: stored.sha256,
+            ext: stored.ext,
+            size_bytes: stored.size_bytes,
+            mime_type,
+            file_name: file_name.to_string(),
         })
     }
 
