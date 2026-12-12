@@ -12,7 +12,7 @@ use windows::Win32::{
             RegisterClipboardFormatW, SetClipboardData,
         },
         Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock},
-        Ole::{CF_HDROP, CF_UNICODETEXT},
+        Ole::{CF_DIB, CF_DIBV5, CF_HDROP, CF_UNICODETEXT},
     },
     UI::Shell::{DragQueryFileW, HDROP},
 };
@@ -85,8 +85,74 @@ pub(crate) fn read_from_clipboard() -> Option<ClipboardItem> {
             ClipboardFormatType::Image => read_image_from_clipboard(item_format),
             ClipboardFormatType::Files => read_files_from_clipboard(),
         })
+        .or_else(read_bitmap_from_clipboard)
+        .or_else(|| {
+            log_unsupported_formats();
+            None
+        })
     })
     .flatten()
+}
+
+// Screenshots (PrintScreen, Win+Shift+S) put only a device-independent bitmap on the clipboard.
+// It is read last, so text, PNG and files copied with a bitmap beside them keep their meaning.
+// CF_DIB comes before CF_DIBV5: Windows synthesizes the V5 form with an alpha mask over zeroed
+// alpha bytes, which would decode as a fully transparent image.
+fn read_bitmap_from_clipboard() -> Option<ClipboardItem> {
+    [CF_DIB.0 as u32, CF_DIBV5.0 as u32].into_iter().find_map(|format| {
+        unsafe { IsClipboardFormatAvailable(format) }.ok()?;
+        let dib = with_clipboard_data(format, |data_ptr, size| {
+            (!data_ptr.is_null())
+                .then(|| unsafe { std::slice::from_raw_parts(data_ptr.cast::<u8>(), size) }.to_vec())
+        })??;
+        let bytes = dib_to_png(&dib)
+            .map_err(|e| log::error!("Failed to read clipboard bitmap: {e}"))
+            .ok()?;
+        let id = hash(&bytes);
+        Some(ClipboardItem {
+            entries: vec![ClipboardEntry::Image(Image {
+                format: ImageFormat::Png,
+                bytes,
+                id,
+            })],
+        })
+    })
+}
+
+/// Encodes a packed DIB (a BITMAPINFOHEADER or later header, then the pixels) as PNG.
+fn dib_to_png(dib: &[u8]) -> Result<Vec<u8>> {
+    const BI_BITFIELDS: u32 = 3;
+    const BI_ALPHABITFIELDS: u32 = 6;
+    let u32_at = |at: usize| u32::from_le_bytes(dib[at..at + 4].try_into().unwrap());
+    anyhow::ensure!(dib.len() >= 40, "the bitmap header is {} bytes", dib.len());
+    let header_size = u32_at(0) as usize;
+    let bit_count = u16::from_le_bytes([dib[14], dib[15]]);
+    let compression = u32_at(16);
+    let colors_used = u32_at(32) as usize;
+    // A 40-byte header keeps its color masks after it; later headers hold them inside.
+    let masks = match (header_size, compression) {
+        (40, BI_BITFIELDS) => 12,
+        (40, BI_ALPHABITFIELDS) => 16,
+        _ => 0,
+    };
+    let palette = if colors_used > 0 {
+        colors_used
+    } else if bit_count <= 8 {
+        1 << bit_count
+    } else {
+        0
+    };
+    let pixels_at = 14 + header_size + masks + palette * 4;
+    let mut bmp = Vec::with_capacity(14 + dib.len());
+    bmp.extend_from_slice(b"BM");
+    bmp.extend_from_slice(&((14 + dib.len()) as u32).to_le_bytes());
+    bmp.extend_from_slice(&[0; 4]);
+    bmp.extend_from_slice(&(pixels_at as u32).to_le_bytes());
+    bmp.extend_from_slice(dib);
+    let image = image::load_from_memory_with_format(&bmp, image::ImageFormat::Bmp)?;
+    let mut png = Vec::new();
+    image.write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)?;
+    Ok(png)
 }
 
 pub(crate) fn with_file_names<F>(hdrop: HDROP, mut f: F)
@@ -262,22 +328,23 @@ where
             });
         }
     }
-    // log the formats that we don't support yet.
-    {
-        clipboard_format = 0;
-        for _ in 0..count {
-            clipboard_format = unsafe { EnumClipboardFormats(clipboard_format) };
-            let mut buffer = [0u16; 64];
-            unsafe { GetClipboardFormatNameW(clipboard_format, &mut buffer) };
-            let format_name = String::from_utf16_lossy(&buffer);
-            log::warn!(
-                "Try to paste with unsupported clipboard format: {}, {}.",
-                clipboard_format,
-                format_name
-            );
-        }
-    }
     None
+}
+
+fn log_unsupported_formats() {
+    let count = unsafe { CountClipboardFormats() };
+    let mut clipboard_format = 0;
+    for _ in 0..count {
+        clipboard_format = unsafe { EnumClipboardFormats(clipboard_format) };
+        let mut buffer = [0u16; 64];
+        unsafe { GetClipboardFormatNameW(clipboard_format, &mut buffer) };
+        let format_name = String::from_utf16_lossy(&buffer);
+        log::warn!(
+            "Try to paste with unsupported clipboard format: {}, {}.",
+            clipboard_format,
+            format_name
+        );
+    }
 }
 
 fn read_string_from_clipboard() -> Option<ClipboardEntry> {

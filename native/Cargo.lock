@@ -3398,6 +3398,7 @@ dependencies = [
  "serde",
  "serde_json",
  "unicode-segmentation",
+ "windows 0.61.3",
 ]
 
 [[package]]
