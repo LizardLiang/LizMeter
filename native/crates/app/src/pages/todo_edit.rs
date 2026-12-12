@@ -213,7 +213,15 @@ impl TodoEditDialog {
 
     fn on_notes_event(&mut self, editor: &Entity<MarkdownEditor>, ev: &MdEvent, window: &mut Window, cx: &mut Context<Self>) {
         match ev {
-            MdEvent::Submit => self.submit(window, cx),
+            MdEvent::Submit => {
+                // Ctrl+Enter in the expanded editor submits what is written there, not the
+                // notes as they were when it opened.
+                if self.notes_modal.as_ref() == Some(editor) {
+                    let text = editor.read(cx).text().to_string();
+                    self.notes.update(cx, |n, cx| n.set_text(&text, cx));
+                }
+                self.submit(window, cx)
+            }
             MdEvent::Escape => cx.emit(EditEvent::Close),
             MdEvent::Expand => {
                 let text = self.notes.read(cx).text().to_string();
