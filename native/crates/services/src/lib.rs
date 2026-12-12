@@ -323,7 +323,7 @@ impl Services {
 
     /// Writes the bytes as a blob with no attachment row, for a todo that does not exist yet. The
     /// URL is what the notes embed; attach the same bytes with `add_attachment_buffer` once the todo
-    /// exists. A blob never attached is swept at the next startup.
+    /// exists. A blob never attached is swept at the next startup, except while sync is on (the sweep is skipped then).
     pub fn stage_attachment(&self, bytes: &[u8], file_name: &str, mime_type: &str) -> Result<StagedAttachment> {
         let stored = attachments::store_buffer(&self.data_dir(), bytes, file_name)?;
         let mime_type = if mime_type.is_empty() { attachments::mime_type_for_ext(&stored.ext).to_string() } else { mime_type.to_string() };
