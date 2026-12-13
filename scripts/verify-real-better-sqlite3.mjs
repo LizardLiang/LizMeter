@@ -1,12 +1,19 @@
+import { spawnSync } from "node:child_process";
 import fs from "node:fs";
-import os from "node:os";
+import { createRequire } from "node:module";
 import path from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
+
+const electronPath = createRequire(import.meta.url)("electron");
 
 const scriptsDir = path.dirname(fileURLToPath(import.meta.url));
 const repositoryRoot = path.dirname(scriptsDir);
-const temporaryDirectory = fs.mkdtempSync(path.join(os.tmpdir(), "lizmeter-real-db-bundle-"));
+// The bundle keeps better-sqlite3 external, and Node resolves it from the bundle's own
+// folder upward. A folder under the system temp dir has no node_modules above it.
+const cacheDirectory = path.join(repositoryRoot, "node_modules", ".cache");
+fs.mkdirSync(cacheDirectory, { recursive: true });
+const temporaryDirectory = fs.mkdtempSync(path.join(cacheDirectory, "lizmeter-real-db-bundle-"));
 const outputFile = path.join(temporaryDirectory, "harness.mjs");
 
 try {
@@ -23,7 +30,15 @@ try {
     logLevel: "warning",
   });
 
-  await import(pathToFileURL(outputFile).href);
+  // better-sqlite3 is compiled for Electron's ABI (`bun run rebuild`), so plain Node cannot
+  // load it. Electron's own Node runtime can.
+  const result = spawnSync(electronPath, [outputFile], {
+    cwd: repositoryRoot,
+    stdio: "inherit",
+    env: { ...process.env, ELECTRON_RUN_AS_NODE: "1" },
+  });
+  if (result.error) throw result.error;
+  process.exitCode = result.status ?? 1;
 } finally {
   fs.rmSync(temporaryDirectory, { recursive: true, force: true });
 }
