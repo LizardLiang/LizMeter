@@ -893,9 +893,51 @@ struct TextBlock {
     quote: bool,
     hr: bool,
     checks: Vec<CheckDeco>,
+    /// Height of the text rows alone; the line's images are drawn below them.
+    text_h: Pixels,
+    images: Vec<ImageItem>,
+}
+
+/// Gap between images that share a line.
+const IMAGE_GAP: f32 = 6.0;
+
+/// Places images left to right, starting a new row when the next one would pass `avail`. Returns
+/// each image's offset and the total height.
+fn flow_images(sizes: &[(f32, f32)], avail: f32) -> (Vec<(f32, f32)>, f32) {
+    let (mut x, mut y, mut row_h) = (0.0f32, 0.0f32, 0.0f32);
+    let mut at = Vec::with_capacity(sizes.len());
+    for (w, h) in sizes {
+        if x > 0.0 && x + w > avail {
+            y += row_h + IMAGE_GAP;
+            x = 0.0;
+            row_h = 0.0;
+        }
+        at.push((x, y));
+        x += w + IMAGE_GAP;
+        row_h = row_h.max(*h);
+    }
+    (at, y + row_h)
+}
+
+/// Moves `items` into rows no wider than `avail` and returns the height they take.
+fn place_images(items: &mut [ImageItem], avail: Pixels) -> Pixels {
+    let sizes: Vec<(f32, f32)> = items.iter().map(|i| (f32::from(i.w), f32::from(i.h))).collect();
+    let (at, height) = flow_images(&sizes, f32::from(avail));
+    for (item, (x, y)) in items.iter_mut().zip(at) {
+        item.at = point(px(x), px(y));
+    }
+    px(height)
+}
+
+fn ready_image(m: &DocModel, src: &str, avail: Pixels) -> Option<ImageItem> {
+    let Some(ImgState::Ready { img, w, h }) = m.images.get(src) else { return None };
+    let s = (f32::from(avail) / w).min(IMAGE_MAX_HEIGHT / h).min(1.0);
+    Some(ImageItem { at: Point::default(), img: Some(img.clone()), w: px(w * s), h: px(h * s), missing: None })
 }
 
 struct ImageItem {
+    /// Offset from the top left of the line's image area.
+    at: Point<Pixels>,
     img: Option<Arc<RenderImage>>,
     w: Pixels,
     h: Pixels,
@@ -1010,7 +1052,8 @@ impl MdLayout {
                     }
                 }
                 let Some(wl) = &t.wl else { return Hit::Offset(b.src.start) };
-                let local = point((p.x - t.left).max(px(0.0)), (p.y - b.top).max(px(0.0)));
+                // a point on the images below the text counts as the last text row
+                let local = point((p.x - t.left).max(px(0.0)), (p.y - b.top).min(t.text_h - px(1.0)).max(px(0.0)));
                 let idx = match wl.closest_index_for_position(local, t.lh) {
                     Ok(i) | Err(i) => i,
                 };
@@ -1366,30 +1409,28 @@ fn build_layout(m: &DocModel, width: Pixels, marked: Option<Range<usize>>, windo
 
         // a line that is only images (and a bullet) lays the images out as a block
         if !image_items.is_empty() && only_images {
-            let avail = (width - left - px(mt.pad_x)).max(px(40.0));
-            let mut items = Vec::new();
-            for (src, alt) in &image_items {
-                match m.images.get(src) {
-                    Some(ImgState::Ready { img, w, h }) => {
-                        let s = (f32::from(avail) / w).min(IMAGE_MAX_HEIGHT / h).min(1.0);
-                        items.push(ImageItem { img: Some(img.clone()), w: px(w * s), h: px(h * s), missing: None });
-                    }
-                    _ => {
-                        let label = if alt.trim().is_empty() { "Missing image".to_string() } else { format!("Missing image: {alt}") };
-                        let mut st = St::base();
-                        st.color = col(hex(0x565f89));
-                        let sl = shape_inline(&label, px(em * 0.85), &st, window);
-                        let w = sl.width + px(22.0);
-                        items.push(ImageItem { img: None, w, h: px(em * 0.85 * 1.6 + 14.0), missing: Some(sl) });
-                    }
-                }
-            }
-            let height = items.iter().fold(base_lh, |h, i| h.max(i.h));
             let lead = lead_bullet.then(|| {
                 let mut st = St::base();
                 st.apply("cm-md-bullet");
                 shape_inline("\u{2022}", base_size, &st, window)
             });
+            let lead_w = lead.as_ref().map_or(px(0.0), |s| s.width + px(4.0));
+            let avail = (width - left - lead_w - px(mt.pad_x)).max(px(40.0));
+            let mut items = Vec::new();
+            for (src, alt) in &image_items {
+                match ready_image(m, src, avail) {
+                    Some(item) => items.push(item),
+                    None => {
+                        let label = if alt.trim().is_empty() { "Missing image".to_string() } else { format!("Missing image: {alt}") };
+                        let mut st = St::base();
+                        st.color = col(hex(0x565f89));
+                        let sl = shape_inline(&label, px(em * 0.85), &st, window);
+                        let w = sl.width + px(22.0);
+                        items.push(ImageItem { at: Point::default(), img: None, w, h: px(em * 0.85 * 1.6 + 14.0), missing: Some(sl) });
+                    }
+                }
+            }
+            let height = place_images(&mut items, avail).max(base_lh);
             blocks.push(Block { src: ls..le, top, height, kind: BlockKind::Image(ImageBlock { items, left, lead }) });
             top += height;
             l += 1;
@@ -1407,12 +1448,15 @@ fn build_layout(m: &DocModel, width: Pixels, marked: Option<Range<usize>>, windo
             runs.push(St::base().run(0, false));
         }
         let wl = shape_one(&disp, size, &runs, Some(wrap), window);
-        let height = wl.as_ref().map_or(lh, |w| w.size(lh).height).max(lh);
+        let text_h = wl.as_ref().map_or(lh, |w| w.size(lh).height).max(lh);
+        // images inside a sentence keep their name in the text and are drawn below it
+        let mut images: Vec<ImageItem> = image_items.iter().filter_map(|(src, _)| ready_image(m, src, wrap)).collect();
+        let height = if images.is_empty() { text_h } else { text_h + place_images(&mut images, wrap) + px(IMAGE_GAP) };
         blocks.push(Block {
             src: ls..le,
             top,
             height,
-            kind: BlockKind::Text(TextBlock { wl, segs, disp_len: disp.len(), lh, left, wrap, quote, hr, checks }),
+            kind: BlockKind::Text(TextBlock { wl, segs, disp_len: disp.len(), lh, left, wrap, quote, hr, checks, text_h, images }),
         });
         top += height;
         l += 1;
@@ -1601,6 +1645,12 @@ impl Element for EditorElement {
                             let _ = wl.paint_background(o + point(t.left, px(0.0)), t.lh, TextAlign::Left, None, window, cx);
                             let _ = wl.paint(o + point(t.left, px(0.0)), t.lh, TextAlign::Left, None, window, cx);
                         }
+                        for it in &t.images {
+                            if let Some(img) = &it.img {
+                                let r = Bounds::new(o + point(t.left, t.text_h) + it.at, size(it.w, it.h));
+                                let _ = window.paint_image(r, Corners::all(px(8.0)), img.clone(), 0, false);
+                            }
+                        }
                         for c in &t.checks {
                             let p = t.pos(c.disp.start);
                             let side = px(13.0);
@@ -1624,7 +1674,7 @@ impl Element for EditorElement {
                             x += lead.width + px(4.0);
                         }
                         for it in &ib.items {
-                            let r = Bounds::new(o + point(x, px(0.0)), size(it.w, it.h));
+                            let r = Bounds::new(o + point(x, px(0.0)) + it.at, size(it.w, it.h));
                             match (&it.img, &it.missing) {
                                 (Some(img), _) => {
                                     let _ = window.paint_image(r, Corners::all(px(8.0)), img.clone(), 0, false);
@@ -1635,7 +1685,6 @@ impl Element for EditorElement {
                                 }
                                 _ => {}
                             }
-                            x += it.w + px(6.0);
                         }
                     }
                     BlockKind::Table(tb) => {
@@ -1953,5 +2002,30 @@ impl Render for MarkdownEditor {
             MdMode::Inline => self.render_inline(window, cx),
             MdMode::Modal => self.render_modal(window, cx),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::flow_images;
+
+    #[test]
+    fn images_that_fit_share_a_row() {
+        let (at, h) = flow_images(&[(100.0, 50.0), (100.0, 80.0)], 206.0);
+        assert_eq!(at, vec![(0.0, 0.0), (106.0, 0.0)]);
+        assert_eq!(h, 80.0);
+    }
+
+    #[test]
+    fn an_image_that_does_not_fit_starts_a_row_below_the_tallest() {
+        let (at, h) = flow_images(&[(100.0, 50.0), (100.0, 80.0), (150.0, 40.0)], 210.0);
+        assert_eq!(at, vec![(0.0, 0.0), (106.0, 0.0), (0.0, 86.0)]);
+        assert_eq!(h, 126.0);
+    }
+
+    #[test]
+    fn an_image_as_wide_as_the_line_stays_on_the_first_row() {
+        assert_eq!(flow_images(&[(300.0, 20.0)], 300.0), (vec![(0.0, 0.0)], 20.0));
+        assert_eq!(flow_images(&[], 300.0), (vec![], 0.0));
     }
 }
