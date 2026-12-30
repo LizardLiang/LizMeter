@@ -467,3 +467,38 @@ fn a_pointer_outside_the_window_is_over_no_row(cx: &mut TestAppContext) {
     assert_ne!(target(&p, cx), Some(id));
     assert_eq!(target(&p, cx), under(&p, cx, on_row()));
 }
+
+#[gpui::test]
+fn the_shortcut_help_keeps_its_header_and_footer_inside_a_small_window(cx: &mut TestAppContext) {
+    let (_tmp, _p, cx) = setup(cx);
+    keys(cx, "?");
+    for (w, h) in [(1200.0, 800.0), (760.0, 800.0), (600.0, 400.0)] {
+        cx.simulate_resize(size(px(w), px(h)));
+        cx.run_until_parked();
+        let dialog = cx.debug_bounds("shortcuts-dialog").unwrap();
+        let header = cx.debug_bounds("shortcuts-header").unwrap();
+        let footer = cx.debug_bounds("shortcuts-footer").unwrap();
+        assert!(f32::from(dialog.bottom()) <= h, "{w}x{h}: {dialog:?}");
+        assert!(header.top() >= dialog.top() && f32::from(header.size.height) >= 24.0, "{w}x{h}: {header:?}");
+        assert!(footer.bottom() <= dialog.bottom(), "{w}x{h}: the footer {footer:?} spills out of {dialog:?}");
+    }
+}
+
+#[gpui::test]
+fn the_shortcut_list_scrolls_only_when_it_does_not_fit(cx: &mut TestAppContext) {
+    let (_tmp, _p, cx) = setup(cx);
+    let list = || scrollbar::keyed(SHORTCUTS_LIST, BarStyle::Global);
+    cx.simulate_resize(size(px(1200.0), px(900.0)));
+    keys(cx, "?");
+    assert_eq!(f32::from(list().max_offset().height), 0.0, "everything fits, so nothing scrolls");
+
+    cx.simulate_resize(size(px(600.0), px(400.0)));
+    cx.run_until_parked();
+    let at = cx.debug_bounds("shortcuts-list").unwrap().center();
+    assert!(f32::from(list().max_offset().height) > 0.0);
+    wheel(cx, at, -100.0);
+    assert!(f32::from(list().offset().y) < 0.0, "the wheel scrolls the list");
+
+    keys(cx, "escape ?");
+    assert_eq!(f32::from(list().offset().y), 0.0, "the sheet opens at its top");
+}

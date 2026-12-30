@@ -922,6 +922,7 @@ impl TodosPage {
         match k.key_char.as_deref() {
             Some("c") => return self.open_create(None, None, window, cx),
             Some("?") => {
+                scrollbar::reset(SHORTCUTS_LIST);
                 self.overlay = Overlay::Shortcuts;
                 return cx.notify();
             }

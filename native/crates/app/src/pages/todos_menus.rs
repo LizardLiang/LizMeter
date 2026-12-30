@@ -21,6 +21,8 @@ const QUICK_ROW_H: f32 = 30.0;
 const MENU_W: f32 = 216.0;
 const MENU_ROW_H: f32 = 26.0;
 const MENU_FIXED_ROWS: f32 = 20.0;
+/// The scroller of the `?` sheet's list.
+pub const SHORTCUTS_LIST: &str = "todo-shortcuts-list";
 
 /// A window-sized, see-through layer that takes the click which dismisses an overlay, so the
 /// click never reaches the page beneath.
@@ -485,6 +487,8 @@ pub fn shortcuts_overlay(window: &Window, on_close: Rc<dyn Fn(&mut Window, &mut 
 
     let close = on_close.clone();
     let header = div()
+        .debug_selector(|| "shortcuts-header".into())
+        .flex_shrink_0()
         .flex()
         .flex_row()
         .items_center()
@@ -507,7 +511,7 @@ pub fn shortcuts_overlay(window: &Window, on_close: Rc<dyn Fn(&mut Window, &mut 
                 .child("x"),
         );
 
-    let mut footer = div().flex().flex_row().flex_wrap().items_center().mt(px(18.0)).pt(px(12.0)).border_t_1().border_color(col(rgba(41, 46, 66, 0.7))).text_size(px(11.5)).line_height(px(16.0)).text_color(col(hex8b()));
+    let mut footer = div().debug_selector(|| "shortcuts-footer".into()).flex_shrink_0().flex().flex_row().flex_wrap().items_center().mt(px(18.0)).pt(px(12.0)).border_t_1().border_color(col(rgba(41, 46, 66, 0.7))).text_size(px(11.5)).line_height(px(16.0)).text_color(col(hex8b()));
     let words = |d: Div, text: &str| text.split(' ').fold(d, |d, w| d.child(div().mr(px(3.0)).child(w.to_string())));
     for (text, key) in FOOTER {
         footer = words(footer, text);
@@ -516,9 +520,21 @@ pub fn shortcuts_overlay(window: &Window, on_close: Rc<dyn Fn(&mut Window, &mut 
         }
     }
 
+    // In a short window the list gives up height and scrolls; the bar sits in the dialog's right padding.
+    let scroll = scrollbar::keyed(SHORTCUTS_LIST, BarStyle::Global);
+    let list = div()
+        .relative()
+        .flex()
+        .flex_col()
+        .min_h_0()
+        .mr(px(-8.0))
+        .child(div().id(SHORTCUTS_LIST).debug_selector(|| "shortcuts-list".into()).track_scroll(scroll.handle()).min_h_0().overflow_y_scroll().pr(px(8.0)).child(grid))
+        .child(scroll.bar());
+
     let dialog = menu_glass(18.0, 0.72, 0.4)
         .el()
         .id("shortcuts-dialog")
+        .debug_selector(|| "shortcuts-dialog".into())
         .w(px(dialog_w))
         .max_h(px(vh * 0.76))
         .flex()
@@ -529,7 +545,7 @@ pub fn shortcuts_overlay(window: &Window, on_close: Rc<dyn Fn(&mut Window, &mut 
         .font_family(UI_FONT)
         .occlude()
         .child(header)
-        .child(grid)
+        .child(list)
         .child(footer);
 
     let top = (vh * 0.10).max(0.0);
