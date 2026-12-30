@@ -378,3 +378,56 @@ fn outside_change_removes_the_menus_todo(cx: &mut TestAppContext) {
         keys(cx, "escape");
     }
 }
+
+fn save_fails(p: &Entity<TodosPage>, cx: &mut VisualTestContext, message: &str) {
+    edit(p, cx, |p, _, cx| {
+        p.fail(message);
+        p.reload(cx);
+    });
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn a_save_error_is_seen_wherever_the_list_is_scrolled(cx: &mut TestAppContext) {
+    let (_tmp, p, cx) = setup(cx);
+    let long = "blocked write: the database file is locked by another process. ".repeat(6);
+    save_fails(&p, cx, &long);
+    let g = see(&p, cx, |p, _| p.geo.get().unwrap());
+    let at_top = cx.debug_bounds("todo-error").unwrap();
+    assert!(f32::from(at_top.top()) >= g.vp_top + 32.0, "covers the toolbar: {at_top:?}");
+    assert!(f32::from(at_top.bottom()) <= g.vp_top + g.panel_y, "covers the first rows: {at_top:?}");
+    assert!(f32::from(at_top.size.height) > 40.0, "a long message wraps: {at_top:?}");
+    wheel(cx, margin(), -900.0);
+    let scrolled = cx.debug_bounds("todo-error").unwrap();
+    assert!(f32::from(scrolled.top()) >= g.vp_top && f32::from(scrolled.bottom()) <= g.vp_top + g.vp_h, "{scrolled:?}");
+
+    // Over the error there is no row, and the target stays.
+    hover(cx, on_row());
+    let held = target(&p, cx);
+    hover(cx, scrolled.center());
+    assert_eq!(under(&p, cx, scrolled.center()), None);
+    assert_eq!(target(&p, cx), held);
+
+    // A row hidden behind the error is out of sight: a shortcut brings it clear first.
+    let id = held.unwrap();
+    hover(cx, margin());
+    let top = see(&p, cx, |p, _| p.row_anchor(id).0);
+    wheel(cx, margin(), f32::from(scrolled.top()) - top);
+    assert!(see(&p, cx, |p, _| p.row_anchor(id).1) <= f32::from(scrolled.bottom()), "the row is behind the error");
+    keys(cx, "s");
+    assert_eq!(menu_todo(&p, cx), Some(id));
+    assert!(see(&p, cx, |p, _| p.row_anchor(id).0) >= f32::from(scrolled.bottom()) - 0.5, "acted on a row behind the error");
+    keys(cx, "escape");
+
+    // The arrow keys stop short of it too.
+    for _ in 0..30 {
+        keys(cx, "up");
+        let id = target(&p, cx).unwrap();
+        let error = cx.debug_bounds("todo-error").unwrap();
+        assert!(see(&p, cx, |p, _| p.row_anchor(id).0) >= f32::from(error.bottom()) - 0.5, "{id} is behind the error");
+    }
+
+    edit(&p, cx, |p, _, cx| p.reload(cx));
+    assert_eq!(see(&p, cx, |p, _| p.error.clone()), None);
+}

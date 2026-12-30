@@ -30,6 +30,8 @@ const OVERSCAN: usize = 8;
 const FLASH_MS: u64 = 2000;
 const COPY_FEEDBACK_MS: u64 = 1200;
 const BULK_BAR_H: f32 = 50.0;
+/// How far below the viewport's top a pinned error stays.
+const ERROR_PIN: f32 = 8.0;
 const SCROLL_ID: &str = "todos-page";
 
 const FILTERS: [(TodoFilter, &str); 4] = [(TodoFilter::All, "All"), (TodoFilter::Active, "Active"), (TodoFilter::Done, "Done"), (TodoFilter::Ai, "From AI")];
@@ -94,6 +96,15 @@ fn ghost_el(title: &str, state: Option<&TodoState>, count: usize) -> Div {
         );
     }
     g
+}
+
+/// The error's place in the list, measured while painting: left edge and top in scroller content coordinates.
+#[derive(Clone, Copy, PartialEq)]
+struct ErrorSlot {
+    left: f32,
+    top: f32,
+    width: f32,
+    height: f32,
 }
 
 /// Where the list sits in the scroller, measured while painting.
@@ -194,6 +205,8 @@ pub struct TodosPage {
     /// Window bounds of what floats over the rows. Each is current only while it is on screen.
     bulk_at: Rc<Cell<Option<Bounds<Pixels>>>>,
     pill_at: Rc<Cell<Option<Bounds<Pixels>>>>,
+    /// Where the error's place in the list is, as last measured. `None` while there is no error.
+    error_at: Rc<Cell<Option<ErrorSlot>>>,
     dialog: Dialog,
     /// The detail page of one todo, shown in place of the list.
     detail: Option<Entity<TodoDetailPage>>,
@@ -267,6 +280,7 @@ impl TodosPage {
             geo: Rc::new(Cell::new(None)),
             bulk_at: Default::default(),
             pill_at: Default::default(),
+            error_at: Default::default(),
             dialog: Dialog::None,
             detail: None,
             scroll_target: None,
@@ -449,6 +463,9 @@ impl TodosPage {
     fn group_under(&self, at: Point<Pixels>) -> Option<usize> {
         let g = self.geo.get()?;
         let off = f32::from(self.scroll().offset().y);
+        if under_float(at, &[(true, self.error_bounds(g))]) {
+            return None;
+        }
         let y = f32::from(at.y) - (g.vp_top + g.panel_y + 1.0 + off);
         group_at(&self.layout, y)
     }
@@ -510,7 +527,9 @@ impl TodosPage {
         let scroll = self.scroll();
         let scrolled = -f32::from(scroll.offset().y);
         let max = f32::from(scroll.max_offset().height);
-        let target = if center { top - (g.vp_h - ROW_H) / 2.0 } else { scroll_nearest(scrolled, self.seen_height(g), top, top + ROW_H) };
+        // Scrolled far enough to need this, the error is pinned over the top of the viewport.
+        let cut = self.error_at.get().filter(|_| self.error.is_some()).map_or(0.0, |s| ERROR_PIN + s.height);
+        let target = if center { top - (g.vp_h - ROW_H) / 2.0 } else { scroll_nearest(scrolled + cut, self.seen_height(g) - cut, top, top + ROW_H) - cut };
         scroll.set_offset(point(px(0.0), px(-target.clamp(0.0, max.max(0.0)))));
     }
 
@@ -541,10 +560,24 @@ impl TodosPage {
         }
     }
 
-    /// The todo whose row is under a window position; the bulk bar and the copy pill cover their rows.
+    /// The error's top in the viewport: in its place under the toolbar, or pinned once that scrolls away.
+    fn error_top(&self) -> Option<(f32, ErrorSlot)> {
+        let slot = self.error_at.get().filter(|_| self.error.is_some())?;
+        let scroll = self.scroll();
+        let scrolled = (-f32::from(scroll.offset().y)).clamp(0.0, f32::from(scroll.max_offset().height).max(0.0));
+        Some(((slot.top - scrolled).max(ERROR_PIN), slot))
+    }
+
+    fn error_bounds(&self, g: Geo) -> Option<Bounds<Pixels>> {
+        let (top, slot) = self.error_top()?;
+        let origin = point(self.scroll().bounds().origin.x + px(slot.left), px(g.vp_top + top));
+        Some(Bounds::new(origin, size(px(slot.width), px(slot.height))))
+    }
+
+    /// The todo whose row is under a window position; the error, the bulk bar and the copy pill cover their rows.
     fn row_under(&self, at: Point<Pixels>) -> Option<i64> {
         let g = self.geo.get()?;
-        let floats = [(!self.selected.is_empty(), self.bulk_at.get()), (self.copy.is_some_and(|c| !c.from_menu), self.pill_at.get())];
+        let floats = [(true, self.error_bounds(g)), (!self.selected.is_empty(), self.bulk_at.get()), (self.copy.is_some_and(|c| !c.from_menu), self.pill_at.get())];
         if under_float(at, &floats) {
             return None;
         }
@@ -567,7 +600,10 @@ impl TodosPage {
     /// Whether the user can see a todo's row. `None` before the list has been measured.
     fn in_sight(&self, id: i64) -> Option<bool> {
         let g = self.geo.get()?;
-        let view = ListView { vp_h: self.seen_height(g), ..self.list_view_geo(g) };
+        let view = self.list_view_geo(g);
+        // The rows show between the error and the bulk bar.
+        let cut = self.error_top().map_or(0.0, |(top, slot)| top + slot.height);
+        let view = ListView { vp_h: self.seen_height(g) - cut, scrolled: view.scrolled + cut, ..view };
         Some(row_on_screen(&self.layout, &self.groups, view, id))
     }
 
@@ -1503,6 +1539,23 @@ impl TodosPage {
     }
 }
 
+fn error_box(message: &str) -> Div {
+    div()
+        .w_full()
+        .overflow_hidden()
+        .px(px(12.0))
+        .py(px(8.0))
+        .rounded(px(10.0))
+        .border(px(1.0))
+        .border_color(col(rgba(247, 118, 142, 0.3)))
+        .bg(col(rgba(20, 23, 42, 0.9)))
+        .backdrop_filter(px(36.0), 1.7)
+        .shadow(shadows(&[sh(0.0, 12.0, 32.0, bk(0.35))]))
+        .text_size(px(13.0))
+        .text_color(col(TN_RED))
+        .child(message.to_string())
+}
+
 /// Whether a point is on something floating over the rows. Each entry says whether it is on screen,
 /// since its bounds outlive it.
 fn under_float(at: Point<Pixels>, floats: &[(bool, Option<Bounds<Pixels>>)]) -> bool {
@@ -1676,7 +1729,30 @@ impl TodosPage {
             .font_family(UI_FONT)
             .child(self.toolbar(&me));
         if let Some(e) = &self.error {
-            content = content.child(div().mb(px(12.0)).text_size(px(13.0)).text_color(col(TN_RED)).child(e.clone()));
+            // An unseen copy holds the error's place among the rows; the one the user reads floats over it.
+            let (measured, scroll) = (self.error_at.clone(), scroll.clone());
+            let measure = canvas(
+                move |bounds, window, _| {
+                    let vp_b = scroll.bounds();
+                    let fresh = ErrorSlot {
+                        left: f32::from(bounds.origin.x - vp_b.origin.x),
+                        top: f32::from(bounds.origin.y - vp_b.origin.y - scroll.offset().y),
+                        width: f32::from(bounds.size.width),
+                        height: f32::from(bounds.size.height),
+                    };
+                    if measured.replace(Some(fresh)) != Some(fresh) {
+                        window.refresh();
+                    }
+                },
+                |_, _, _, _| {},
+            )
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full();
+            content = content.child(div().relative().mb(px(12.0)).child(error_box(e).invisible()).child(measure));
+        } else {
+            self.error_at.set(None);
         }
         content = content.child(body);
         if !self.selected.is_empty() {
@@ -1708,6 +1784,11 @@ impl TodosPage {
             )
             .child(div().id(SCROLL_ID).track_scroll(scroll.handle()).size_full().overflow_y_scroll().child(scroll.pad(content)))
             .child(scroll.bar());
+
+        if let (Some(e), Some((top, slot))) = (&self.error, self.error_top()) {
+            let shown = error_box(e).debug_selector(|| "todo-error".into()).block_mouse_except_scroll();
+            root = root.child(div().absolute().left(px(slot.left)).top(px(top)).w(px(slot.width)).child(shown));
+        }
 
         if !self.selected.is_empty() {
             // Sticks to the foot of the viewport; under a short list it sits right below it.
