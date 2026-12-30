@@ -292,9 +292,12 @@ fn arrows_scroll_a_long_shortcut_menu_to_the_active_option(cx: &mut TestAppConte
         keys(cx, "down");
     }
     assert!(menu.read_with(cx, |m, _| m.scrolled()) > 0.0);
+    cx.simulate_input("l");
+    cx.run_until_parked();
+    assert_eq!(menu.read_with(cx, |m, _| m.scrolled()), 0.0, "typing makes the first option active, so it shows");
 }
 
-/// Every write on the todos, projects and labels tables fails from here on.
+/// From here on a todo cannot be updated or deleted, and a project or label cannot be created.
 fn block_writes(p: &Entity<TodosPage>, cx: &mut VisualTestContext) {
     let svc = see(p, cx, |p, _| p.svc.clone());
     svc.with_db(|db| {

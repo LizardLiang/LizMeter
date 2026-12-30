@@ -102,6 +102,7 @@ impl QuickMenu {
             TextFieldEvent::Changed => {
                 this.query = s.read(cx).text().to_string();
                 this.active = 0;
+                this.scroll.scroll_to_item(0);
                 cx.notify();
             }
             TextFieldEvent::Submit => this.pick_active(cx),
