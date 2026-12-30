@@ -174,6 +174,8 @@ pub struct TodosPage {
     focused: Option<i64>,
     /// Where the pointer was last seen: a repeated event at the same spot is not a move.
     pointer: Option<Point<Pixels>>,
+    /// The target a write moved, until the menus close and it is known whether it is still on screen.
+    moved: Option<i64>,
     selected: HashSet<i64>,
     anchor: Option<i64>,
     overlay: Overlay,
@@ -245,6 +247,7 @@ impl TodosPage {
             collapsed,
             focused: None,
             pointer: None,
+            moved: None,
             selected: HashSet::new(),
             anchor: None,
             overlay: Overlay::None,
@@ -269,6 +272,7 @@ impl TodosPage {
     pub fn show(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.close_detail(cx);
         self.dialog = Dialog::None;
+        self.moved = None;
         self.reload(cx);
         window.focus(&self.focus);
     }
@@ -380,11 +384,16 @@ impl TodosPage {
         self.error = Some(e.to_string());
     }
 
+    /// A write from a shortcut or a menu. It notes a target that the write moves in the list.
     fn update(&mut self, input: UpdateTodoInput, cx: &mut Context<Self>) {
+        let target = self.focused.map(|id| (id, row_place(&self.layout, &self.groups, id)));
         if let Err(e) = self.svc.update_todo(&input) {
             self.fail(e);
         }
         self.reload(cx);
+        if let Some((id, _)) = target.filter(|&(id, place)| row_place(&self.layout, &self.groups, id) != place) {
+            self.moved = Some(id);
+        }
     }
 
     fn set_state_of(&mut self, ids: &[i64], state_id: i64) {
@@ -499,8 +508,8 @@ impl TodosPage {
 
     fn move_focus(&mut self, delta: i32, cx: &mut Context<Self>) {
         let visible = self.visible();
-        if let Some(next) = move_focus(&visible, self.focused, delta) {
-            self.focused = Some(next);
+        self.focused = next_target(self.focused, TargetInput::Arrow { delta, visible: &visible });
+        if let Some(next) = self.focused {
             self.scroll_to(next, false);
             cx.notify();
         }
@@ -509,30 +518,47 @@ impl TodosPage {
     /// The todo whose row is under a window position; the bulk bar and the copy pill cover their rows.
     fn row_under(&self, at: Point<Pixels>) -> Option<i64> {
         let g = self.geo.get()?;
-        let (x, y) = (f32::from(at.x) - g.panel_x, f32::from(at.y) - g.vp_top);
-        if x < 0.0 || x >= g.panel_w || y < 0.0 || y >= g.vp_h {
+        let floats = [(!self.selected.is_empty(), self.bulk_at.get()), (self.copy.is_some_and(|c| !c.from_menu), self.pill_at.get())];
+        if under_float(at, &floats) {
             return None;
         }
-        let under = |shown: bool, rect: &Cell<Option<Bounds<Pixels>>>| shown && rect.get().is_some_and(|b| b.contains(&at));
-        if under(!self.selected.is_empty(), &self.bulk_at) || under(self.copy.is_some_and(|c| !c.from_menu), &self.pill_at) {
-            return None;
-        }
+        row_in_view(&self.layout, &self.groups, self.list_view_geo(g), f32::from(at.x) - g.panel_x, f32::from(at.y) - g.vp_top)
+    }
+
+    fn list_view_geo(&self, g: Geo) -> ListView {
         // A wheel step can overshoot the end; the scroller only clamps when it paints.
         let scroll = self.scroll();
         let scrolled = (-f32::from(scroll.offset().y)).clamp(0.0, f32::from(scroll.max_offset().height).max(0.0));
-        // `panel_y` is measured inside the panel's border, where the rows start.
-        row_at(&self.layout, &self.groups, y + scrolled - g.panel_y)
+        ListView { panel_w: g.panel_w, panel_y: g.panel_y, vp_h: g.vp_h, scrolled }
     }
 
     /// The pointer came to a row: the shortcuts act on it. Off the rows, the last row keeps them.
     fn focus_under(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) {
-        if self.drag.is_some() || self.dialog_open(cx) {
-            return;
-        }
-        if let Some(id) = self.row_under(at).filter(|id| self.focused != Some(*id)) {
-            self.focused = Some(id);
+        let blocked = self.drag.is_some() || self.dialog_open(cx);
+        let under = self.row_under(at);
+        self.retarget(TargetInput::Pointer { under, blocked }, cx);
+    }
+
+    fn retarget(&mut self, input: TargetInput, cx: &mut Context<Self>) {
+        let next = next_target(self.focused, input);
+        if next != self.focused {
+            self.focused = next;
             cx.notify();
         }
+    }
+
+    /// Runs on the frame after the menus close, when the moved list has been painted. A target that left
+    /// the screen gives way to the row under the pointer.
+    fn settle_moved(&mut self, id: i64, window: &mut Window, cx: &mut Context<Self>) {
+        // The arrow keys or the pointer may have taken the target elsewhere since.
+        if self.focused.is_some_and(|f| f != id) {
+            return;
+        }
+        let Some(g) = self.geo.get() else { return };
+        let on_screen = row_on_screen(&self.layout, &self.groups, self.list_view_geo(g), id);
+        // Not `self.pointer`: no move reaches the list while a menu covers it.
+        let under = self.row_under(window.mouse_position());
+        self.retarget(TargetInput::Moved { on_screen, under }, cx);
     }
 
     fn open_quick(&mut self, kind: QuickKind, todo_id: i64, window: &mut Window, cx: &mut Context<Self>) {
@@ -562,9 +588,14 @@ impl TodosPage {
                 };
                 self.apply_quick(kind, id, value, cx);
                 if kind == QuickKind::Label {
-                    if let Some(todo) = self.todo(id).cloned() {
-                        let cfg = quick_config(kind, &todo, &self.states, &self.projects, &self.labels, today());
-                        menu.update(cx, |m, cx| m.set_items(cfg.items, cx));
+                    match self.todo(id).cloned() {
+                        Some(todo) => {
+                            let cfg = quick_config(kind, &todo, &self.states, &self.projects, &self.labels, today());
+                            menu.update(cx, |m, cx| m.set_items(cfg.items, cx));
+                        }
+                        // The label filter hid the todo and `reload` dropped the menu, which emits no
+                        // `Close` after a pick: take the keyboard back here.
+                        None => self.close_overlay(window, cx),
                     }
                 }
             }
@@ -666,6 +697,7 @@ impl TodosPage {
     fn open_detail(&mut self, id: i64, window: &mut Window, cx: &mut Context<Self>) {
         self.overlay = Overlay::None;
         self.dialog = Dialog::None;
+        self.moved = None;
         let (svc, visible) = (self.svc.clone(), self.visible());
         let page = cx.new(|cx| TodoDetailPage::new(svc, id, visible, window, cx));
         if !page.read(cx).is_loaded() {
@@ -779,11 +811,8 @@ impl TodosPage {
             "down" => return self.move_focus(1, cx),
             "up" => return self.move_focus(-1, cx),
             "escape" => {
-                if !self.selected.is_empty() {
-                    self.selected.clear();
-                } else {
-                    self.focused = None;
-                }
+                self.focused = next_target(self.focused, TargetInput::Escape { selection: !self.selected.is_empty() });
+                self.selected.clear();
                 return cx.notify();
             }
             _ => {}
@@ -1432,6 +1461,12 @@ impl TodosPage {
     }
 }
 
+/// Whether a point is on something floating over the rows. Each entry says whether it is on screen,
+/// since its bounds outlive it.
+fn under_float(at: Point<Pixels>, floats: &[(bool, Option<Bounds<Pixels>>)]) -> bool {
+    floats.iter().any(|(shown, rect)| *shown && rect.is_some_and(|b| b.contains(&at)))
+}
+
 /// `el`, with its window bounds written to `at` on every paint.
 fn tracked(el: impl IntoElement, at: &Rc<Cell<Option<Bounds<Pixels>>>>) -> Div {
     let at = at.clone();
@@ -1464,6 +1499,11 @@ impl TodosPage {
         if self.drag.as_ref().is_some_and(|d| d.held_at.is_none()) && !cx.has_active_drag() {
             self.drag = None;
             self.rebuild();
+        }
+        if let Some(id) = self.moved.filter(|_| !self.dialog_open(cx)) {
+            self.moved = None;
+            let page = me.clone();
+            window.on_next_frame(move |window, app| page.update(app, |p, cx| p.settle_moved(id, window, cx)));
         }
         let vp = window.viewport_size();
         let scroll = self.scroll();
@@ -1607,7 +1647,7 @@ impl TodosPage {
             .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| this.on_key(ev, window, cx)))
             .on_drag_move(cx.listener(|this, ev: &DragMoveEvent<DragPayload>, _, cx| this.drag_to(ev.event.position, cx)))
             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
-                if this.pointer.replace(ev.position) != Some(ev.position) {
+                if pointer_moved(&mut this.pointer, ev.position) {
                     this.focus_under(ev.position, cx);
                 }
             }))
@@ -1682,8 +1722,19 @@ impl TodosPage {
 
 #[cfg(test)]
 mod tests {
-    use super::parse_collapsed;
+    use super::{parse_collapsed, under_float};
+    use gpui::{point, px, size, Bounds};
     use std::collections::HashSet;
+
+    #[test]
+    fn the_bulk_bar_and_the_copy_pill_cover_their_rows_only_while_shown() {
+        let rect = Some(Bounds::new(point(px(10.0), px(20.0)), size(px(100.0), px(40.0))));
+        let inside = point(px(50.0), px(30.0));
+        assert!(under_float(inside, &[(false, None), (true, rect)]));
+        assert!(!under_float(inside, &[(false, rect), (false, rect)]), "stale bounds of a hidden element");
+        assert!(!under_float(point(px(50.0), px(70.0)), &[(true, rect)]));
+        assert!(!under_float(inside, &[(true, None)]), "not painted yet");
+    }
 
     #[test]
     fn collapsed_groups_round_trip_through_the_setting() {

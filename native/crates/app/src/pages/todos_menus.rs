@@ -441,8 +441,12 @@ fn sections() -> Vec<(&'static str, Vec<Shortcut>)> {
     ]
 }
 
-/// The help footer's prose. The [C] key cap follows the first part and the [↓] key cap the second.
-const FOOTER: [&str; 3] = ["Shortcuts other than", "act on the highlighted row. Hover a row or press", "to choose one, or right-click a row to reach the same actions from a menu."];
+/// The help footer: each run of prose and the key cap that follows it.
+const FOOTER: [(&str, Option<&str>); 3] = [
+    ("Shortcuts other than", Some("C")),
+    ("act on the highlighted row. Hover a row or press", Some("\u{2193}")),
+    ("to choose one, or right-click a row to reach the same actions from a menu.", None),
+];
 
 /// Number of grid columns of `repeat(auto-fit, minmax(17rem, 1fr))` with a 28px gap.
 pub fn shortcut_columns(inner_w: f32) -> usize {
@@ -496,11 +500,12 @@ pub fn shortcuts_overlay(window: &Window, on_close: Rc<dyn Fn(&mut Window, &mut 
 
     let mut footer = div().flex().flex_row().flex_wrap().items_center().mt(px(18.0)).pt(px(12.0)).border_t_1().border_color(col(rgba(41, 46, 66, 0.7))).text_size(px(11.5)).line_height(px(16.0)).text_color(col(hex8b()));
     let words = |d: Div, text: &str| text.split(' ').fold(d, |d, w| d.child(div().mr(px(3.0)).child(w.to_string())));
-    footer = words(footer, FOOTER[0]);
-    footer = footer.child(kbd_cap("C", 10.5, 6.0, 1.5).mr(px(3.0)).text_color(col(TN_TEXT_DIM)).border_color(col(rgba(122, 162, 247, 0.3))));
-    footer = words(footer, FOOTER[1]);
-    footer = footer.child(kbd_cap("\u{2193}", 10.5, 6.0, 1.5).mr(px(3.0)).text_color(col(TN_TEXT_DIM)).border_color(col(rgba(122, 162, 247, 0.3))));
-    footer = words(footer, FOOTER[2]);
+    for (text, key) in FOOTER {
+        footer = words(footer, text);
+        if let Some(k) = key {
+            footer = footer.child(kbd_cap(k, 10.5, 6.0, 1.5).mr(px(3.0)).text_color(col(TN_TEXT_DIM)).border_color(col(rgba(122, 162, 247, 0.3))));
+        }
+    }
 
     let dialog = menu_glass(18.0, 0.72, 0.4)
         .el()
@@ -536,8 +541,9 @@ mod tests {
 
     #[test]
     fn reading_the_help_footer_names_both_hovering_and_the_arrow_keys() {
-        // The down-arrow key cap is drawn right after the second part.
-        assert!(FOOTER[1].contains("Hover a row or press"), "{}", FOOTER[1]);
+        let (text, key) = FOOTER[1];
+        assert!(text.ends_with("Hover a row or press"), "{text}");
+        assert_eq!(key, Some("\u{2193}"));
     }
 
     #[test]

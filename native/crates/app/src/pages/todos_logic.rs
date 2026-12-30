@@ -52,6 +52,67 @@ pub fn cursor_on_screen(focused: Option<i64>, visible: &[i64]) -> Option<i64> {
     focused.filter(|f| visible.contains(f))
 }
 
+// ---- The target of the item shortcuts ----
+
+/// What can change which row the item shortcuts act on.
+pub enum TargetInput<'a> {
+    /// The pointer moved, or the wheel moved the list under it. `blocked` while a menu, a dialog or a drag holds the target.
+    Pointer { under: Option<i64>, blocked: bool },
+    Arrow { delta: i32, visible: &'a [i64] },
+    /// Esc clears the selection first, and the target only when there is none.
+    Escape { selection: bool },
+    /// A write moved the target in the list and the menus have closed.
+    Moved { on_screen: bool, under: Option<i64> },
+}
+
+/// The last input wins; an input that names no row leaves the target where it is.
+pub fn next_target(current: Option<i64>, input: TargetInput) -> Option<i64> {
+    match input {
+        TargetInput::Pointer { blocked: true, .. } => current,
+        TargetInput::Pointer { under, .. } => under.or(current),
+        TargetInput::Arrow { delta, visible } => move_focus(visible, current, delta).or(current),
+        TargetInput::Escape { selection } => current.filter(|_| selection),
+        TargetInput::Moved { on_screen: true, .. } => current,
+        TargetInput::Moved { under, .. } => under.or(current),
+    }
+}
+
+/// Records the pointer's position. A repeated event at the same spot is not a move.
+pub fn pointer_moved<P: Copy + PartialEq>(last: &mut Option<P>, at: P) -> bool {
+    last.replace(at) != Some(at)
+}
+
+/// Where the list sits in its viewport, as last painted.
+#[derive(Clone, Copy)]
+pub struct ListView {
+    pub panel_w: f32,
+    /// Where the rows start, in scroller content coordinates (inside the panel's border).
+    pub panel_y: f32,
+    pub vp_h: f32,
+    pub scrolled: f32,
+}
+
+/// The todo whose row is under a point, `x` from the panel's left edge and `y` from the viewport's top.
+pub fn row_in_view(layout: &FlatLayout, groups: &[Group], view: ListView, x: f32, y: f32) -> Option<i64> {
+    if x < 0.0 || x >= view.panel_w || y < 0.0 || y >= view.vp_h {
+        return None;
+    }
+    row_at(layout, groups, y + view.scrolled - view.panel_y)
+}
+
+/// The top of a todo's row from the top of the list; a collapsed or filtered-out todo has none.
+pub fn row_place(layout: &FlatLayout, groups: &[Group], todo_id: i64) -> Option<f32> {
+    layout.index_of_row(groups, todo_id).map(|i| layout.top_of(i))
+}
+
+/// Whether the middle of a todo's row is inside the viewport.
+pub fn row_on_screen(layout: &FlatLayout, groups: &[Group], view: ListView, todo_id: i64) -> bool {
+    row_place(layout, groups, todo_id).is_some_and(|top| {
+        let middle = view.panel_y + top + ROW_H / 2.0 - view.scrolled;
+        middle >= 0.0 && middle < view.vp_h
+    })
+}
+
 /// A selection keeps only todos that still exist.
 pub fn prune_selection(selected: &HashSet<i64>, todos: &[Todo]) -> HashSet<i64> {
     let live: HashSet<i64> = todos.iter().map(|t| t.id).collect();
@@ -646,6 +707,151 @@ mod tests {
     fn the_cursor_drops_when_its_row_is_hidden() {
         assert_eq!(cursor_on_screen(Some(5), &[1, 2]), None);
         assert_eq!(cursor_on_screen(Some(2), &[1, 2]), Some(2));
+    }
+
+    /// One group of 30 open todos (ids 1..=30, top to bottom) over an empty "done" group.
+    fn long_list() -> (Vec<TodoState>, Vec<Todo>) {
+        let states = vec![state(1, 0, false), state(2, 1, true)];
+        let todos = (1..=30).map(|i| todo(i, &states[0])).collect();
+        (states, todos)
+    }
+
+    /// A 400px viewport at the top of the list: rows 1..=10 are fully in it.
+    const VIEW: ListView = ListView { panel_w: 600.0, panel_y: 0.0, vp_h: 400.0, scrolled: 0.0 };
+
+    /// The middle of the `n`th row (from 0) of the first group, in viewport coordinates.
+    fn mid(n: usize) -> f32 {
+        BAND_H + n as f32 * ROW_H + ROW_H / 2.0
+    }
+
+    fn list(states: &[TodoState], todos: &[Todo]) -> (Vec<Group>, FlatLayout) {
+        let groups = group_todos(todos, states);
+        let layout = FlatLayout::new(&groups, &HashSet::new(), false);
+        (groups, layout)
+    }
+
+    fn pointer(current: Option<i64>, under: Option<i64>, blocked: bool) -> Option<i64> {
+        next_target(current, TargetInput::Pointer { under, blocked })
+    }
+
+    #[test]
+    fn shortcut_on_a_hovered_row() {
+        let (states, todos) = long_list();
+        let (groups, layout) = list(&states, &todos);
+        let under = row_in_view(&layout, &groups, VIEW, 100.0, mid(4));
+        assert_eq!(under, Some(5));
+        assert_eq!(pointer(Some(1), under, false), Some(5));
+    }
+
+    #[test]
+    fn wheel_brings_a_new_row_under_the_mouse() {
+        let (states, todos) = long_list();
+        let (groups, layout) = list(&states, &todos);
+        let before = pointer(None, row_in_view(&layout, &groups, VIEW, 100.0, mid(4)), false);
+        let wheeled = ListView { scrolled: ROW_H, ..VIEW };
+        let after = pointer(before, row_in_view(&layout, &groups, wheeled, 100.0, mid(4)), false);
+        assert_eq!((before, after), (Some(5), Some(6)));
+    }
+
+    #[test]
+    fn arrow_key_while_the_mouse_rests_on_a_row() {
+        let visible = [1, 2, 3];
+        let mut last = None;
+        assert!(pointer_moved(&mut last, (100, 80)));
+        let hovered = pointer(None, Some(1), false);
+        let stepped = next_target(hovered, TargetInput::Arrow { delta: 1, visible: &visible });
+        assert_eq!(stepped, Some(2));
+        // The same position again is no move, so the pointer does not get a say.
+        assert!(!pointer_moved(&mut last, (100, 80)));
+        assert!(pointer_moved(&mut last, (101, 80)));
+    }
+
+    #[test]
+    fn mouse_moves_to_the_toolbar() {
+        let (states, todos) = long_list();
+        let (groups, layout) = list(&states, &todos);
+        // Above the first row, and left of the panel.
+        for (x, y) in [(100.0, BAND_H - 1.0), (100.0, -1.0), (-1.0, mid(4)), (600.0, mid(4))] {
+            let under = row_in_view(&layout, &groups, VIEW, x, y);
+            assert_eq!(under, None, "({x}, {y})");
+            assert_eq!(pointer(Some(5), under, false), Some(5));
+        }
+    }
+
+    #[test]
+    fn esc_then_a_mouse_move() {
+        assert_eq!(next_target(Some(5), TargetInput::Escape { selection: true }), Some(5), "Esc takes the selection first");
+        let cleared = next_target(Some(5), TargetInput::Escape { selection: false });
+        assert_eq!(cleared, None);
+        assert_eq!(pointer(cleared, Some(7), false), Some(7));
+    }
+
+    #[test]
+    fn mouse_crosses_rows_with_a_menu_open() {
+        assert_eq!(pointer(Some(5), Some(9), true), Some(5));
+    }
+
+    #[test]
+    fn a_drag_holds_the_target() {
+        let held = [Some(6), Some(9), None].into_iter().fold(Some(5), |t, under| pointer(t, under, true));
+        assert_eq!(held, Some(5));
+    }
+
+    /// The target after todo `id` moved to the "done" group with the pointer resting on the `n`th row.
+    fn after_done(id: i64, view: ListView, n: usize) -> (Option<i64>, Option<f32>, Option<f32>) {
+        let (states, mut todos) = long_list();
+        let (groups, layout) = list(&states, &todos);
+        let before = row_place(&layout, &groups, id);
+        todos.iter_mut().find(|t| t.id == id).unwrap().state = states[1].clone();
+        let (groups, layout) = list(&states, &todos);
+        let under = row_in_view(&layout, &groups, view, 100.0, mid(n));
+        let on_screen = row_on_screen(&layout, &groups, view, id);
+        (next_target(Some(id), TargetInput::Moved { on_screen, under }), before, row_place(&layout, &groups, id))
+    }
+
+    #[test]
+    fn moved_todo_is_still_visible() {
+        // A viewport tall enough for the whole list: the todo moves to the foot of it and stays in sight.
+        let (target, before, after) = after_done(5, ListView { vp_h: 2000.0, ..VIEW }, 4);
+        assert_ne!(before, after, "the todo did move");
+        assert_eq!(target, Some(5));
+    }
+
+    #[test]
+    fn moved_todo_is_off_screen() {
+        // Todo 6 takes the place of todo 5 under the still pointer.
+        assert_eq!(after_done(5, VIEW, 4).0, Some(6));
+        // No row under the pointer (it is on the band): the target stays as it was.
+        let (states, todos) = long_list();
+        let (groups, layout) = list(&states, &todos);
+        let under = row_in_view(&layout, &groups, VIEW, 100.0, 1.0);
+        assert_eq!(next_target(Some(25), TargetInput::Moved { on_screen: row_on_screen(&layout, &groups, VIEW, 25), under }), Some(25));
+        // A collapsed group or a filter has already dropped the target; the row under the pointer takes over.
+        let folded = FlatLayout::new(&groups, &HashSet::from([1]), false);
+        assert!(!row_on_screen(&folded, &groups, VIEW, 5));
+        assert_eq!(next_target(None, TargetInput::Moved { on_screen: false, under: Some(9) }), Some(9));
+    }
+
+    #[test]
+    fn a_row_counts_as_on_screen_while_its_middle_is_inside() {
+        let (states, todos) = long_list();
+        let (groups, layout) = list(&states, &todos);
+        let top_row = |scrolled| row_on_screen(&layout, &groups, ListView { scrolled, ..VIEW }, 1);
+        assert!(top_row(mid(0)));
+        assert!(!top_row(mid(0) + 1.0));
+        let bottom_row = |vp_h| row_on_screen(&layout, &groups, ListView { vp_h, ..VIEW }, 5);
+        assert!(bottom_row(mid(4) + 1.0));
+        assert!(!bottom_row(mid(4)));
+    }
+
+    #[test]
+    fn the_row_boundary_counts_the_panel_border_once() {
+        let (states, todos) = long_list();
+        let (groups, layout) = list(&states, &todos);
+        let view = ListView { panel_y: 100.0, ..VIEW };
+        let at = |y| row_in_view(&layout, &groups, view, 100.0, y);
+        assert_eq!(at(100.0 + BAND_H + ROW_H - 0.5), Some(1));
+        assert_eq!(at(100.0 + BAND_H + ROW_H), Some(2));
     }
 
     #[test]
