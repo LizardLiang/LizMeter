@@ -8,7 +8,7 @@ use crate::ui::*;
 use gpui::*;
 use lizmeter_core::{Todo, TodoState};
 use lizmeter_ui::scrollbar::{self, BarStyle};
-use lizmeter_ui::text_input::{TextField, TextFieldEvent, TextInput};
+use lizmeter_ui::text_input::{Down, TextField, TextFieldEvent, TextInput, Up};
 use std::rc::Rc;
 
 /// The modifier key the user presses for Copy and sub-issue.
@@ -114,6 +114,19 @@ impl QuickMenu {
         Self { kind, todo_id, heading: cfg.heading, items: cfg.items, accept: cfg.accept, multi: cfg.multi, query: String::new(), active, search, anchor, scroll: gpui::ScrollHandle::new() }
     }
 
+    /// Moves the active option by `delta` and brings it into view.
+    fn step(&mut self, delta: isize, cx: &mut Context<Self>) {
+        self.active = self.active.saturating_add_signed(delta).min(self.rows().len().saturating_sub(1));
+        self.scroll.scroll_to_item(self.active);
+        cx.notify();
+    }
+
+    /// How far the option list is scrolled down.
+    #[cfg(test)]
+    pub fn scrolled(&self) -> f32 {
+        -f32::from(self.scroll.offset().y)
+    }
+
     /// The rows after a write: the label menu stays open, so its marks must follow the todo.
     pub fn set_items(&mut self, items: Vec<QuickItem>, cx: &mut Context<Self>) {
         self.items = items;
@@ -150,7 +163,8 @@ impl Render for QuickMenu {
         let height = (QUICK_CHROME_H + rows.len() as f32 * QUICK_ROW_H).min(QUICK_MAX_H);
         let pos = menu_pos(self.anchor, QUICK_W, height, 4.0, window);
 
-        let mut list = div().flex().flex_col();
+        // The rows are the scroller's own children, so that `scroll_to_item` finds them.
+        let mut list = div().id("todo-quick-list").track_scroll(&self.scroll).max_h(px(QUICK_MAX_H - QUICK_CHROME_H)).overflow_y_scroll().flex().flex_col();
         for (i, item) in rows.iter().enumerate() {
             let m = me.clone();
             let value = item.value.clone();
@@ -214,11 +228,7 @@ impl Render for QuickMenu {
         } else {
             let scroll = scrollbar::keyed("todo-quick-list", BarStyle::Global);
             let _ = &scroll;
-            div()
-                .mt(px(6.0))
-                .max_h(px(QUICK_MAX_H - QUICK_CHROME_H))
-                .child(div().id("todo-quick-list").track_scroll(&self.scroll).max_h(px(QUICK_MAX_H - QUICK_CHROME_H)).overflow_y_scroll().child(list))
-                .into_any_element()
+            div().mt(px(6.0)).max_h(px(QUICK_MAX_H - QUICK_CHROME_H)).child(list).into_any_element()
         };
 
         let menu = menu_glass(14.0, 0.72, 0.4)
@@ -233,16 +243,14 @@ impl Render for QuickMenu {
             .pb(px(8.0))
             .font_family(UI_FONT)
             .occlude()
-            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| {
-                let n = this.rows().len();
-                match ev.keystroke.key.as_str() {
-                    "down" if n > 0 => this.active = (this.active + 1).min(n - 1),
-                    "up" => this.active = this.active.saturating_sub(1),
-                    _ => return,
-                }
-                this.scroll.scroll_to_item(this.active);
+            // Up and down are bound to the search field's caret; the menu takes them on the way down.
+            .capture_action(cx.listener(|this, _: &Up, _, cx| {
+                this.step(-1, cx);
                 cx.stop_propagation();
-                cx.notify();
+            }))
+            .capture_action(cx.listener(|this, _: &Down, _, cx| {
+                this.step(1, cx);
+                cx.stop_propagation();
             }))
             .child(div().mb(px(8.0)).text_size(px(10.0)).line_height(px(13.0)).font_weight(FontWeight(700.0)).text_color(col(hex_a3())).child(spaced(&self.heading.to_uppercase(), 1.2)))
             .child(search)

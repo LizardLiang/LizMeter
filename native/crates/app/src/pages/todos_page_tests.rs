@@ -248,3 +248,48 @@ fn back_after_stepping_to_another_todo(cx: &mut TestAppContext) {
     keys(cx, "s");
     assert_eq!(menu_todo(&p, cx), Some(stepped));
 }
+
+#[gpui::test]
+fn down_arrow_in_the_state_menu(cx: &mut TestAppContext) {
+    let (_tmp, p, cx) = setup(cx);
+    hover(cx, on_row());
+    let id = target(&p, cx).unwrap();
+    let ordered = see(&p, cx, |p, _| p.groups.iter().map(|g| g.state.id).collect::<Vec<_>>());
+    keys(cx, "s down enter");
+    assert_eq!(state_of(&p, cx, id), ordered[1]);
+    assert_eq!(menu_todo(&p, cx), None);
+}
+
+#[gpui::test]
+fn arrows_move_the_priority_menu_both_ways(cx: &mut TestAppContext) {
+    let (_tmp, p, cx) = setup(cx);
+    hover(cx, on_row());
+    let id = target(&p, cx).unwrap();
+    let priority = |p: &TodosPage| p.todo(id).unwrap().priority;
+    let before = see(&p, cx, |p, _| priority(p));
+    keys(cx, "p down down up enter");
+    let after = see(&p, cx, |p, _| priority(p));
+    assert_ne!(before, after);
+}
+
+#[gpui::test]
+fn arrows_scroll_a_long_shortcut_menu_to_the_active_option(cx: &mut TestAppContext) {
+    let (_tmp, p, cx) = setup(cx);
+    edit(&p, cx, |p, _, cx| {
+        for i in 0..20 {
+            p.svc.create_todo_label(&CreateTodoLabelInput { name: format!("label {i:02}"), color: None }).unwrap();
+        }
+        p.reload(cx);
+    });
+    hover(cx, on_row());
+    keys(cx, "t");
+    let menu = see(&p, cx, |p, _| match &p.overlay {
+        Overlay::Quick(m) => m.clone(),
+        _ => panic!("no menu"),
+    });
+    assert_eq!(menu.read_with(cx, |m, _| m.scrolled()), 0.0);
+    for _ in 0..15 {
+        keys(cx, "down");
+    }
+    assert!(menu.read_with(cx, |m, _| m.scrolled()) > 0.0);
+}
