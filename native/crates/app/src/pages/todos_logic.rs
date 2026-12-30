@@ -65,7 +65,7 @@ pub enum TargetInput<'a> {
     Moved { on_screen: bool, under: Option<i64> },
 }
 
-/// The last input wins; an input that names no row leaves the target where it is.
+/// The last input wins. Only Esc clears the target: a pointer or a move that finds no row leaves it where it is.
 pub fn next_target(current: Option<i64>, input: TargetInput) -> Option<i64> {
     match input {
         TargetInput::Pointer { blocked: true, .. } => current,
