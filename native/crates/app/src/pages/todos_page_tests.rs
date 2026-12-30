@@ -228,3 +228,23 @@ fn target_under_the_bulk_bar_is_scrolled_clear_of_it(cx: &mut TestAppContext) {
     assert_eq!(menu_todo(&p, cx), Some(id));
     assert!(in_sight(&p, cx, id));
 }
+
+#[gpui::test]
+fn back_after_stepping_to_another_todo(cx: &mut TestAppContext) {
+    let (_tmp, p, cx) = setup(cx);
+    hover(cx, on_row());
+    let opened = target(&p, cx).unwrap();
+    keys(cx, "enter");
+    let stepped = see(&p, cx, |p, _| p.visible()[45]);
+    let detail = see(&p, cx, |p, _| p.detail.clone()).unwrap();
+    detail.update(cx, |_, cx| cx.emit(DetailEvent::Navigate(stepped)));
+    cx.run_until_parked();
+    let detail = see(&p, cx, |p, _| p.detail.clone()).unwrap();
+    detail.update(cx, |_, cx| cx.emit(DetailEvent::Back(stepped)));
+    cx.run_until_parked();
+    assert_ne!(opened, stepped);
+    assert_eq!(target(&p, cx), Some(stepped));
+    assert_eq!(see(&p, cx, |p, _| p.flash.map(|(id, _)| id)), Some(stepped), "the flashing row is the target");
+    keys(cx, "s");
+    assert_eq!(menu_todo(&p, cx), Some(stepped));
+}

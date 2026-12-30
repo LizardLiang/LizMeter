@@ -286,6 +286,7 @@ impl TodosPage {
             self.save_collapsed();
             self.rebuild();
         }
+        self.focused = Some(id);
         self.scroll_target = Some(id);
         self.flash = Some((id, Instant::now()));
         cx.spawn(async move |this, cx| {
