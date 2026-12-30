@@ -205,7 +205,7 @@ pub struct TodosPage {
     /// Window bounds of what floats over the rows. Each is current only while it is on screen.
     bulk_at: Rc<Cell<Option<Bounds<Pixels>>>>,
     pill_at: Rc<Cell<Option<Bounds<Pixels>>>>,
-    /// Where the error's place in the list is, as last measured. `None` while there is no error.
+    /// Where the error's place in the list was last measured. Read only while there is an error.
     error_at: Rc<Cell<Option<ErrorSlot>>>,
     dialog: Dialog,
     /// The headless window cannot report hover, so a test says where the pointer is.
@@ -674,6 +674,13 @@ impl TodosPage {
         cx.notify();
     }
 
+    /// The `?` sheet opens at its top.
+    fn open_shortcuts(&mut self, cx: &mut Context<Self>) {
+        scrollbar::reset(SHORTCUTS_LIST);
+        self.overlay = Overlay::Shortcuts;
+        cx.notify();
+    }
+
     fn close_overlay(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.overlay = Overlay::None;
         self.copy = None;
@@ -922,9 +929,7 @@ impl TodosPage {
         match k.key_char.as_deref() {
             Some("c") => return self.open_create(None, None, window, cx),
             Some("?") => {
-                scrollbar::reset(SHORTCUTS_LIST);
-                self.overlay = Overlay::Shortcuts;
-                return cx.notify();
+                return self.open_shortcuts(cx);
             }
             _ => {}
         }
@@ -1022,7 +1027,7 @@ impl TodosPage {
                     self.open_quick(kind, id, window, cx);
                 }
             }
-            "shortcuts" => self.overlay = Overlay::Shortcuts,
+            "shortcuts" => self.open_shortcuts(cx),
             "detail" => {
                 if let Some(id) = arg.parse().ok().or_else(|| nth(self, arg)) {
                     self.open_detail(id, window, cx);
@@ -1461,11 +1466,8 @@ impl TodosPage {
             .gap(px(8.0))
             .child(self.project_select.clone())
             .child(self.label_select.clone())
-            .child(titled(ghost("todo-help", "?".into()), "Keyboard shortcuts (?)").w(px(27.0)).px(px(0.0)).flex().justify_center().font_weight(FontWeight(600.0)).on_click(move |_, _, app| {
-                m_help.update(app, |p, cx| {
-                    p.overlay = Overlay::Shortcuts;
-                    cx.notify();
-                })
+            .child(titled(ghost("todo-help", "?".into()), "Keyboard shortcuts (?)").debug_selector(|| "todo-help".into()).w(px(27.0)).px(px(0.0)).flex().justify_center().font_weight(FontWeight(600.0)).on_click(move |_, _, app| {
+                m_help.update(app, |p, cx| p.open_shortcuts(cx))
             }))
             .child(ghost("todo-manage", "Manage".into()).on_click(move |_, window, app| m_manage.update(app, |p, cx| p.open_manage(window, cx))));
         if done > 0 {

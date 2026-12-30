@@ -499,4 +499,13 @@ fn the_shortcut_list_scrolls_only_when_it_does_not_fit(cx: &mut TestAppContext) 
 
     keys(cx, "escape ?");
     assert_eq!(f32::from(list().offset().y), 0.0, "the sheet opens at its top");
+
+    // The toolbar's button opens it too.
+    wheel(cx, at, -100.0);
+    keys(cx, "escape");
+    let help = cx.debug_bounds("todo-help").unwrap().center();
+    cx.simulate_click(help, Modifiers::default());
+    cx.run_until_parked();
+    assert!(see(&_p, cx, |p, _| matches!(p.overlay, Overlay::Shortcuts)), "the button did not open the sheet");
+    assert_eq!(f32::from(list().offset().y), 0.0, "the button opens the sheet at its top");
 }
