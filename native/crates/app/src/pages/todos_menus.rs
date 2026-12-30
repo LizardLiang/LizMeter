@@ -441,6 +441,9 @@ fn sections() -> Vec<(&'static str, Vec<Shortcut>)> {
     ]
 }
 
+/// The help footer's prose. The [C] key cap follows the first part and the [↓] key cap the second.
+const FOOTER: [&str; 3] = ["Shortcuts other than", "act on the highlighted row. Hover a row or press", "to choose one, or right-click a row to reach the same actions from a menu."];
+
 /// Number of grid columns of `repeat(auto-fit, minmax(17rem, 1fr))` with a 28px gap.
 pub fn shortcut_columns(inner_w: f32) -> usize {
     (((inner_w + 28.0) / (272.0 + 28.0)).floor() as usize).clamp(1, 3)
@@ -493,11 +496,11 @@ pub fn shortcuts_overlay(window: &Window, on_close: Rc<dyn Fn(&mut Window, &mut 
 
     let mut footer = div().flex().flex_row().flex_wrap().items_center().mt(px(18.0)).pt(px(12.0)).border_t_1().border_color(col(rgba(41, 46, 66, 0.7))).text_size(px(11.5)).line_height(px(16.0)).text_color(col(hex8b()));
     let words = |d: Div, text: &str| text.split(' ').fold(d, |d, w| d.child(div().mr(px(3.0)).child(w.to_string())));
-    footer = words(footer, "Shortcuts other than");
+    footer = words(footer, FOOTER[0]);
     footer = footer.child(kbd_cap("C", 10.5, 6.0, 1.5).mr(px(3.0)).text_color(col(TN_TEXT_DIM)).border_color(col(rgba(122, 162, 247, 0.3))));
-    footer = words(footer, "need a cursor. Press");
+    footer = words(footer, FOOTER[1]);
     footer = footer.child(kbd_cap("\u{2193}", 10.5, 6.0, 1.5).mr(px(3.0)).text_color(col(TN_TEXT_DIM)).border_color(col(rgba(122, 162, 247, 0.3))));
-    footer = words(footer, "to place one, or right-click a row to reach the same actions from a menu.");
+    footer = words(footer, FOOTER[2]);
 
     let dialog = menu_glass(18.0, 0.72, 0.4)
         .el()
@@ -529,7 +532,13 @@ pub fn shortcuts_overlay(window: &Window, on_close: Rc<dyn Fn(&mut Window, &mut 
 
 #[cfg(test)]
 mod tests {
-    use super::shortcut_columns;
+    use super::{shortcut_columns, FOOTER};
+
+    #[test]
+    fn reading_the_help_footer_names_both_hovering_and_the_arrow_keys() {
+        // The down-arrow key cap is drawn right after the second part.
+        assert!(FOOTER[1].contains("Hover a row or press"), "{}", FOOTER[1]);
+    }
 
     #[test]
     fn the_cheat_sheet_flows_into_columns_by_width() {
