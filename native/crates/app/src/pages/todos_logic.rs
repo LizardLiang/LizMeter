@@ -149,11 +149,22 @@ fn item_group(item: &Flat) -> usize {
 
 /// The group under `y` (measured from the top of the list), or `None` outside it.
 pub fn group_at(layout: &FlatLayout, y: f32) -> Option<usize> {
+    item_at(layout, y).map(item_group)
+}
+
+/// The todo whose row is under `y` (measured from the top of the list); a band has none.
+pub fn row_at(layout: &FlatLayout, groups: &[Group], y: f32) -> Option<i64> {
+    match *item_at(layout, y)? {
+        Flat::Row(g, r) => Some(groups[g].items[r].id),
+        Flat::Band(_) | Flat::Drop(_) => None,
+    }
+}
+
+fn item_at(layout: &FlatLayout, y: f32) -> Option<&Flat> {
     if y < 0.0 || y >= layout.height() {
         return None;
     }
-    let idx = layout.offsets.partition_point(|&o| o <= y).saturating_sub(1);
-    layout.items.get(idx).map(item_group)
+    layout.items.get(layout.offsets.partition_point(|&o| o <= y).saturating_sub(1))
 }
 
 pub fn group_span(layout: &FlatLayout, gi: usize) -> Option<(f32, f32)> {
@@ -688,6 +699,20 @@ mod tests {
         assert_eq!(group_at(&layout, layout.height() + 1.0), None);
         assert_eq!(group_at(&layout, -1.0), None);
         assert_eq!(group_span(&layout, 1), Some((g1, g1 + g2)));
+    }
+
+    #[test]
+    fn the_pointer_finds_the_row_under_it() {
+        let (states, todos) = sample();
+        let groups = group_todos(&todos, &states);
+        let layout = FlatLayout::new(&groups, &HashSet::new(), false);
+        let first = |y| row_at(&layout, &groups, y);
+        assert_eq!(first(BAND_H - 1.0), None, "a band is not a row");
+        assert_eq!(first(BAND_H), Some(groups[0].items[0].id));
+        assert_eq!(first(BAND_H + ROW_H - 0.5), Some(groups[0].items[0].id));
+        assert_eq!(first(BAND_H + ROW_H), Some(groups[0].items[1].id));
+        assert_eq!(first(-1.0), None);
+        assert_eq!(first(layout.height()), None);
     }
 
     #[test]

@@ -102,6 +102,7 @@ struct Geo {
     panel_x: f32,
     /// The panel's top edge, in scroller content coordinates.
     panel_y: f32,
+    panel_w: f32,
     panel_h: f32,
     /// The scroller's top edge in the window, and its height.
     vp_top: f32,
@@ -169,7 +170,10 @@ pub struct TodosPage {
     loading: bool,
     error: Option<String>,
     collapsed: HashSet<i64>,
+    /// The row the shortcuts act on. The arrow keys and the pointer both move it; the last one used wins.
     focused: Option<i64>,
+    /// Where the pointer was last seen: a repeated event at the same spot is not a move.
+    pointer: Option<Point<Pixels>>,
     selected: HashSet<i64>,
     anchor: Option<i64>,
     overlay: Overlay,
@@ -237,6 +241,7 @@ impl TodosPage {
             error: None,
             collapsed,
             focused: None,
+            pointer: None,
             selected: HashSet::new(),
             anchor: None,
             overlay: Overlay::None,
@@ -492,6 +497,30 @@ impl TodosPage {
         if let Some(next) = move_focus(&visible, self.focused, delta) {
             self.focused = Some(next);
             self.scroll_to(next, false);
+            cx.notify();
+        }
+    }
+
+    /// The todo whose row is under a window position.
+    fn row_under(&self, at: Point<Pixels>) -> Option<i64> {
+        let g = self.geo.get()?;
+        let (x, y) = (f32::from(at.x) - g.panel_x, f32::from(at.y) - g.vp_top);
+        if x < 0.0 || x >= g.panel_w || y < 0.0 || y >= g.vp_h {
+            return None;
+        }
+        // A wheel step can overshoot the end; the scroller only clamps when it paints.
+        let scroll = self.scroll();
+        let scrolled = (-f32::from(scroll.offset().y)).clamp(0.0, f32::from(scroll.max_offset().height).max(0.0));
+        row_at(&self.layout, &self.groups, y + scrolled - g.panel_y - 1.0)
+    }
+
+    /// The pointer came to a row: the shortcuts act on it. Off the rows, the last row keeps them.
+    fn focus_under(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) {
+        if self.drag.is_some() || self.dialog_open(cx) {
+            return;
+        }
+        if let Some(id) = self.row_under(at).filter(|id| self.focused != Some(*id)) {
+            self.focused = Some(id);
             cx.notify();
         }
     }
@@ -1432,7 +1461,7 @@ impl TodosPage {
             }
         }
         let geo = self.geo.get();
-        let fallback = Geo { panel_x: 64.0 + 160.0, panel_y: 100.0, panel_h: 0.0, vp_top: 32.0, vp_h: f32::from(vp.height) - 32.0 };
+        let fallback = Geo { panel_x: 64.0 + 160.0, panel_y: 100.0, panel_w: 0.0, panel_h: 0.0, vp_top: 32.0, vp_h: f32::from(vp.height) - 32.0 };
         let g = geo.unwrap_or(fallback);
         let scrolled = -f32::from(scroll.offset().y);
         let range = self.layout.range(scrolled - g.panel_y, scrolled - g.panel_y + g.vp_h, OVERSCAN);
@@ -1477,6 +1506,7 @@ impl TodosPage {
                 let fresh = Geo {
                     panel_x: f32::from(bounds.origin.x),
                     panel_y: f32::from(bounds.origin.y - vp_b.origin.y - measure_scroll.offset().y),
+                    panel_w: f32::from(bounds.size.width),
                     panel_h: f32::from(bounds.size.height),
                     vp_top: f32::from(vp_b.origin.y),
                     vp_h: f32::from(vp_b.size.height),
@@ -1560,6 +1590,13 @@ impl TodosPage {
             .track_focus(&self.focus)
             .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| this.on_key(ev, window, cx)))
             .on_drag_move(cx.listener(|this, ev: &DragMoveEvent<DragPayload>, _, cx| this.drag_to(ev.event.position, cx)))
+            .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
+                if this.pointer.replace(ev.position) != Some(ev.position) {
+                    this.focus_under(ev.position, cx);
+                }
+            }))
+            // Runs after the scroller has moved the list, so this is the row that arrived under the pointer.
+            .on_scroll_wheel(cx.listener(|this, ev: &ScrollWheelEvent, _, cx| this.focus_under(ev.position, cx)))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, window, cx| {
