@@ -208,6 +208,9 @@ pub struct TodosPage {
     /// Where the error's place in the list is, as last measured. `None` while there is no error.
     error_at: Rc<Cell<Option<ErrorSlot>>>,
     dialog: Dialog,
+    /// The headless window cannot report hover, so a test says where the pointer is.
+    #[cfg(test)]
+    pointer_left: bool,
     /// The detail page of one todo, shown in place of the list.
     detail: Option<Entity<TodoDetailPage>>,
     /// A row to centre once the list has been measured.
@@ -281,6 +284,8 @@ impl TodosPage {
             bulk_at: Default::default(),
             pill_at: Default::default(),
             error_at: Default::default(),
+            #[cfg(test)]
+            pointer_left: false,
             dialog: Dialog::None,
             detail: None,
             scroll_target: None,
@@ -607,12 +612,22 @@ impl TodosPage {
         Some(row_on_screen(&self.layout, &self.groups, view, id))
     }
 
+    /// The row under a pointer that is not moving. Once it has left the window, the last position seen
+    /// is no longer where it is.
+    fn row_at_rest(&self, window: &Window) -> Option<i64> {
+        #[cfg(not(test))]
+        let inside = window.is_window_hovered();
+        #[cfg(test)]
+        let inside = !self.pointer_left;
+        inside.then(|| self.row_under(window.mouse_position())).flatten()
+    }
+
     /// The todo an item shortcut acts on, never one out of sight: the row under the pointer takes
     /// over from it, or else the list scrolls to it first.
     fn shortcut_target(&mut self, window: &Window, cx: &mut Context<Self>) -> Option<Todo> {
         let id = self.focused?;
         if self.in_sight(id) == Some(false) {
-            match self.row_under(window.mouse_position()) {
+            match self.row_at_rest(window) {
                 Some(under) => self.focused = Some(under),
                 None => self.scroll_to(id, false),
             }
@@ -645,7 +660,7 @@ impl TodosPage {
         }
         let Some(on_screen) = self.in_sight(id) else { return };
         // Not `self.pointer`: no move reaches the list while a menu covers it.
-        let under = self.row_under(window.mouse_position());
+        let under = self.row_at_rest(window);
         self.retarget(TargetInput::Moved { on_screen, under }, cx);
     }
 

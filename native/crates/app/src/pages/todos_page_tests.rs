@@ -431,3 +431,39 @@ fn a_save_error_is_seen_wherever_the_list_is_scrolled(cx: &mut TestAppContext) {
     edit(&p, cx, |p, _, cx| p.reload(cx));
     assert_eq!(see(&p, cx, |p, _| p.error.clone()), None);
 }
+
+#[gpui::test]
+fn a_pointer_outside_the_window_is_over_no_row(cx: &mut TestAppContext) {
+    let (_tmp, p, cx) = setup(cx);
+    hover(cx, on_row());
+    let id = target(&p, cx).unwrap();
+    wheel(cx, margin(), -900.0);
+    assert!(!in_sight(&p, cx, id));
+    // The last position seen is on a row, but the pointer has since left the window.
+    hover(cx, on_row());
+    edit(&p, cx, |p, _, cx| {
+        p.focused = Some(id);
+        p.pointer_left = true;
+        cx.notify();
+    });
+    keys(cx, "s");
+    assert_eq!(menu_todo(&p, cx), Some(id), "a row took over from a pointer that is not there");
+    assert!(in_sight(&p, cx, id));
+    keys(cx, "escape");
+
+    // The same once a write moves the target out of view.
+    let (label, other) = see(&p, cx, |p, _| (p.states[1].label.clone(), p.states[1].id));
+    keys(cx, "s");
+    cx.simulate_input(&label);
+    keys(cx, "enter");
+    assert_eq!(state_of(&p, cx, id), other);
+    assert!(!in_sight(&p, cx, id));
+    edit(&p, cx, |p, window, cx| p.settle_moved(id, window, cx));
+    assert_eq!(target(&p, cx), Some(id));
+
+    // Back in the window, the row under it takes over again.
+    edit(&p, cx, |p, _, _| p.pointer_left = false);
+    edit(&p, cx, |p, window, cx| p.settle_moved(id, window, cx));
+    assert_ne!(target(&p, cx), Some(id));
+    assert_eq!(target(&p, cx), under(&p, cx, on_row()));
+}
