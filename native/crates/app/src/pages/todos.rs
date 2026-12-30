@@ -185,6 +185,9 @@ pub struct TodosPage {
     label_select: Entity<SelectBox>,
     bulk_select: Entity<SelectBox>,
     geo: Rc<Cell<Option<Geo>>>,
+    /// Window bounds of what floats over the rows. Each is current only while it is on screen.
+    bulk_at: Rc<Cell<Option<Bounds<Pixels>>>>,
+    pill_at: Rc<Cell<Option<Bounds<Pixels>>>>,
     dialog: Dialog,
     /// The detail page of one todo, shown in place of the list.
     detail: Option<Entity<TodoDetailPage>>,
@@ -253,6 +256,8 @@ impl TodosPage {
             label_select,
             bulk_select,
             geo: Rc::new(Cell::new(None)),
+            bulk_at: Default::default(),
+            pill_at: Default::default(),
             dialog: Dialog::None,
             detail: None,
             scroll_target: None,
@@ -501,17 +506,22 @@ impl TodosPage {
         }
     }
 
-    /// The todo whose row is under a window position.
+    /// The todo whose row is under a window position; the bulk bar and the copy pill cover their rows.
     fn row_under(&self, at: Point<Pixels>) -> Option<i64> {
         let g = self.geo.get()?;
         let (x, y) = (f32::from(at.x) - g.panel_x, f32::from(at.y) - g.vp_top);
         if x < 0.0 || x >= g.panel_w || y < 0.0 || y >= g.vp_h {
             return None;
         }
+        let under = |shown: bool, rect: &Cell<Option<Bounds<Pixels>>>| shown && rect.get().is_some_and(|b| b.contains(&at));
+        if under(!self.selected.is_empty(), &self.bulk_at) || under(self.copy.is_some_and(|c| !c.from_menu), &self.pill_at) {
+            return None;
+        }
         // A wheel step can overshoot the end; the scroller only clamps when it paints.
         let scroll = self.scroll();
         let scrolled = (-f32::from(scroll.offset().y)).clamp(0.0, f32::from(scroll.max_offset().height).max(0.0));
-        row_at(&self.layout, &self.groups, y + scrolled - g.panel_y - 1.0)
+        // `panel_y` is measured inside the panel's border, where the rows start.
+        row_at(&self.layout, &self.groups, y + scrolled - g.panel_y)
     }
 
     /// The pointer came to a row: the shortcuts act on it. Off the rows, the last row keeps them.
@@ -1418,8 +1428,14 @@ impl TodosPage {
                     })
                     .child("Clear"),
             );
-        div().absolute().left_0().right_0().top(px(top)).flex().justify_center().child(bar)
+        div().absolute().left_0().right_0().top(px(top)).flex().justify_center().child(tracked(bar, &self.bulk_at))
     }
+}
+
+/// `el`, with its window bounds written to `at` on every paint.
+fn tracked(el: impl IntoElement, at: &Rc<Cell<Option<Bounds<Pixels>>>>) -> Div {
+    let at = at.clone();
+    div().relative().child(el).child(canvas(move |b, _, _| at.set(Some(b)), |_, _, _, _| {}).absolute().top_0().left_0().size_full())
 }
 
 fn priority_color(priority: i64) -> C {
@@ -1633,7 +1649,7 @@ impl TodosPage {
                         .child(text);
             // `.copyPill { animation: fade-in-up 0.15s ease-out }`: opacity 0 -> 1, translateY(10px -> 0).
             let pill = animate(pill, "todos-copy-pill", 150, false, ease_out(), 1.0, |el, t| el.opacity(t).top(px(10.0 * (1.0 - t))));
-            root = root.child(div().absolute().right(px(24.0)).bottom(px(24.0)).child(pill));
+            root = root.child(div().absolute().right(px(24.0)).bottom(px(24.0)).child(tracked(pill, &self.pill_at)));
         }
         if let Some((d, at)) = self.drag.as_ref().and_then(|d| d.held_at.map(|at| (d, at))) {
             root = root.child(div().absolute().left(at.x).top(at.y).child(ghost_el(&d.title, Some(&d.state), d.ids.len())));
