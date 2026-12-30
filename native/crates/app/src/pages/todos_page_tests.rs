@@ -150,3 +150,81 @@ fn moved_todo_is_off_screen(cx: &mut TestAppContext) {
     assert_eq!(target(&p, cx), under(&p, cx, on_row()), "no mouse move and no key");
     assert_ne!(target(&p, cx), Some(moved));
 }
+
+#[gpui::test]
+fn a_late_settle_leaves_an_open_menu_alone(cx: &mut TestAppContext) {
+    let (_tmp, p, cx) = setup(cx);
+    hover(cx, on_row());
+    let id = target(&p, cx).unwrap();
+    hover(cx, margin());
+    keys(cx, "s");
+    edit(&p, cx, |p, window, cx| {
+        p.scroll().set_offset(point(px(0.0), px(-900.0)));
+        window.refresh();
+        cx.notify();
+    });
+    cx.simulate_mouse_move(on_row(), None, Modifiers::default());
+    edit(&p, cx, |p, window, cx| p.settle_moved(id, window, cx));
+    assert_eq!(target(&p, cx), Some(id));
+}
+
+#[gpui::test]
+fn target_off_screen_with_a_row_under_the_mouse(cx: &mut TestAppContext) {
+    let (_tmp, p, cx) = setup(cx);
+    hover(cx, on_row());
+    wheel(cx, on_row(), -900.0);
+    let gone = target(&p, cx).unwrap();
+    page_switch(&p, cx);
+    let resting = under(&p, cx, on_row());
+    assert!(!in_sight(&p, cx, gone) && resting.is_some());
+    keys(cx, "s");
+    assert_eq!(menu_todo(&p, cx), resting);
+    assert_eq!(target(&p, cx), resting);
+}
+
+#[gpui::test]
+fn target_off_screen_with_no_row_under_the_mouse(cx: &mut TestAppContext) {
+    let (_tmp, p, cx) = setup(cx);
+    hover(cx, on_row());
+    let id = target(&p, cx).unwrap();
+    hover(cx, margin());
+    for key in ["s", "p", "d", "shift-p", "t", "l", "shift-l", "shift-c", "ctrl-c", "ctrl-shift-o", "enter"] {
+        wheel(cx, margin(), -900.0);
+        assert!(!in_sight(&p, cx, id), "{key}: the wheel over the margin left the target on screen");
+        keys(cx, key);
+        assert_eq!(target(&p, cx), Some(id), "{key}");
+        let acted = see(&p, cx, |p, app| match (&p.overlay, &p.dialog, &p.detail, p.copy) {
+            (Overlay::Quick(m), ..) => m.read(app).todo_id == id,
+            (_, Dialog::Picker(_) | Dialog::Create(_), ..) | (_, _, Some(_), _) | (.., Some(_)) => true,
+            _ => false,
+        });
+        assert!(acted, "{key} did nothing");
+        if key != "enter" {
+            assert!(in_sight(&p, cx, id), "{key} acted on a row out of sight");
+        }
+        edit(&p, cx, |p, window, cx| {
+            p.dialog = Dialog::None;
+            p.detail = None;
+            p.close_overlay(window, cx);
+        });
+    }
+}
+
+#[gpui::test]
+fn target_under_the_bulk_bar_is_scrolled_clear_of_it(cx: &mut TestAppContext) {
+    let (_tmp, p, cx) = setup(cx);
+    edit(&p, cx, |p, _, cx| {
+        let first = p.visible()[0];
+        p.toggle_select(first, false, cx);
+    });
+    hover(cx, margin());
+    for _ in 0..25 {
+        keys(cx, "down");
+    }
+    let id = target(&p, cx).unwrap();
+    assert!(in_sight(&p, cx, id), "the arrow keys left the target under the bar");
+    wheel(cx, margin(), -900.0);
+    keys(cx, "s");
+    assert_eq!(menu_todo(&p, cx), Some(id));
+    assert!(in_sight(&p, cx, id));
+}

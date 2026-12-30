@@ -484,7 +484,7 @@ impl TodosPage {
         let scroll = self.scroll();
         let scrolled = -f32::from(scroll.offset().y);
         let max = f32::from(scroll.max_offset().height);
-        let target = if center { top - (g.vp_h - ROW_H) / 2.0 } else { scroll_nearest(scrolled, g.vp_h, top, top + ROW_H) };
+        let target = if center { top - (g.vp_h - ROW_H) / 2.0 } else { scroll_nearest(scrolled, self.seen_height(g), top, top + ROW_H) };
         scroll.set_offset(point(px(0.0), px(-target.clamp(0.0, max.max(0.0)))));
     }
 
@@ -532,6 +532,33 @@ impl TodosPage {
         ListView { panel_w: g.panel_w, panel_y: g.panel_y, vp_h: g.vp_h, scrolled }
     }
 
+    /// How much of the viewport shows rows: the bulk bar hides what is under it.
+    fn seen_height(&self, g: Geo) -> f32 {
+        let bar = self.bulk_at.get().filter(|_| !self.selected.is_empty());
+        bar.map_or(g.vp_h, |b| (f32::from(b.origin.y) - g.vp_top).min(g.vp_h))
+    }
+
+    /// Whether the user can see a todo's row. `None` before the list has been measured.
+    fn in_sight(&self, id: i64) -> Option<bool> {
+        let g = self.geo.get()?;
+        let view = ListView { vp_h: self.seen_height(g), ..self.list_view_geo(g) };
+        Some(row_on_screen(&self.layout, &self.groups, view, id))
+    }
+
+    /// The todo an item shortcut acts on, never one out of sight: the row under the pointer takes
+    /// over from it, or else the list scrolls to it first.
+    fn shortcut_target(&mut self, window: &Window, cx: &mut Context<Self>) -> Option<Todo> {
+        let id = self.focused?;
+        if self.in_sight(id) == Some(false) {
+            match self.row_under(window.mouse_position()) {
+                Some(under) => self.focused = Some(under),
+                None => self.scroll_to(id, false),
+            }
+            cx.notify();
+        }
+        self.todo(self.focused?).cloned()
+    }
+
     /// The pointer came to a row: the shortcuts act on it. Off the rows, the last row keeps them.
     fn focus_under(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) {
         let blocked = self.drag.is_some() || self.dialog_open(cx);
@@ -550,12 +577,11 @@ impl TodosPage {
     /// Runs on the frame after the menus close, when the moved list has been painted. A target that left
     /// the screen gives way to the row under the pointer.
     fn settle_moved(&mut self, id: i64, window: &mut Window, cx: &mut Context<Self>) {
-        // The arrow keys or the pointer may have taken the target elsewhere since.
-        if self.focused.is_some_and(|f| f != id) {
+        // A menu opened since holds the target; the arrow keys or the pointer may have taken it elsewhere.
+        if self.dialog_open(cx) || self.focused.is_some_and(|f| f != id) {
             return;
         }
-        let Some(g) = self.geo.get() else { return };
-        let on_screen = row_on_screen(&self.layout, &self.groups, self.list_view_geo(g), id);
+        let Some(on_screen) = self.in_sight(id) else { return };
         // Not `self.pointer`: no move reaches the list while a menu covers it.
         let under = self.row_under(window.mouse_position());
         self.retarget(TargetInput::Moved { on_screen, under }, cx);
@@ -787,10 +813,9 @@ impl TodosPage {
         }
         let m = k.modifiers;
         let cmd = m.control || m.platform;
-        let focused = self.focused.and_then(|id| self.todo(id).cloned());
 
         if cmd && m.shift && k.key == "o" {
-            if let Some(t) = &focused {
+            if let Some(t) = self.shortcut_target(window, cx) {
                 self.open_create_under(t.id, window, cx);
             }
             return;
@@ -799,7 +824,7 @@ impl TodosPage {
             if ev.is_held {
                 return;
             }
-            if let Some(t) = &focused {
+            if let Some(t) = self.shortcut_target(window, cx) {
                 self.copy_id(t.id, false, cx);
             }
             return;
@@ -825,7 +850,10 @@ impl TodosPage {
             }
             _ => {}
         }
-        let Some(todo) = focused else { return };
+        if k.key != "enter" && !matches!(k.key_char.as_deref(), Some("s" | "p" | "d" | "P" | "t" | "l" | "L" | "C")) {
+            return;
+        }
+        let Some(todo) = self.shortcut_target(window, cx) else { return };
         match (k.key.as_str(), k.key_char.as_deref()) {
             (_, Some("s")) => self.open_quick(QuickKind::State, todo.id, window, cx),
             (_, Some("p")) => self.open_quick(QuickKind::Priority, todo.id, window, cx),
