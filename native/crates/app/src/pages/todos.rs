@@ -1748,7 +1748,7 @@ impl TodosPage {
             // An unseen copy holds the error's place among the rows; the one the user reads floats over it.
             let (measured, scroll) = (self.error_at.clone(), scroll.clone());
             let measure = canvas(
-                move |bounds, window, _| {
+                move |bounds, window, cx| {
                     let vp_b = scroll.bounds();
                     let fresh = ErrorSlot {
                         left: f32::from(bounds.origin.x - vp_b.origin.x),
@@ -1757,7 +1757,8 @@ impl TodosPage {
                         height: f32::from(bounds.size.height),
                     };
                     if measured.replace(Some(fresh)) != Some(fresh) {
-                        window.refresh();
+                        // A refresh asked for while a frame is drawing is dropped.
+                        window.defer(cx, |window, _| window.refresh());
                     }
                 },
                 |_, _, _, _| {},

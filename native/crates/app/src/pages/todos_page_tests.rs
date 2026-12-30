@@ -384,8 +384,6 @@ fn save_fails(p: &Entity<TodosPage>, cx: &mut VisualTestContext, message: &str) 
         p.fail(message);
         p.reload(cx);
     });
-    cx.update(|window, _| window.refresh());
-    cx.run_until_parked();
 }
 
 #[gpui::test]
