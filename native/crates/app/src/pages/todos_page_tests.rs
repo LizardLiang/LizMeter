@@ -293,3 +293,85 @@ fn arrows_scroll_a_long_shortcut_menu_to_the_active_option(cx: &mut TestAppConte
     }
     assert!(menu.read_with(cx, |m, _| m.scrolled()) > 0.0);
 }
+
+/// Every write on the todos, projects and labels tables fails from here on.
+fn block_writes(p: &Entity<TodosPage>, cx: &mut VisualTestContext) {
+    let svc = see(p, cx, |p, _| p.svc.clone());
+    svc.with_db(|db| {
+        for (table, op) in [("todos", "UPDATE"), ("todos", "DELETE"), ("todo_projects", "INSERT"), ("todo_labels", "INSERT")] {
+            db.conn().execute_batch(&format!("CREATE TRIGGER block_{table}_{op} BEFORE {op} ON {table} BEGIN SELECT RAISE(ABORT, 'blocked write'); END")).unwrap();
+        }
+        Ok(())
+    })
+    .unwrap();
+}
+
+#[gpui::test]
+fn a_change_fails_to_save(cx: &mut TestAppContext) {
+    let (_tmp, p, cx) = setup(cx);
+    block_writes(&p, cx);
+    hover(cx, on_row());
+    let id = target(&p, cx).unwrap();
+    let failed = |p: &Entity<TodosPage>, cx: &mut VisualTestContext, what: &str| {
+        let error = see(p, cx, |p, _| p.error.clone());
+        assert!(error.as_deref().is_some_and(|e| e.contains("blocked write")), "{what}: {error:?}");
+        edit(p, cx, |p, window, cx| {
+            p.close_overlay(window, cx);
+            p.reload(cx);
+        });
+        assert_eq!(see(p, cx, |p, _| p.error.clone()), None, "{what}: an old error stays");
+    };
+
+    keys(cx, "s down enter");
+    failed(&p, cx, "shortcut menu");
+    keys(cx, "shift-p");
+    cx.simulate_input("new project");
+    keys(cx, "enter");
+    failed(&p, cx, "new project");
+    keys(cx, "t");
+    cx.simulate_input("new label");
+    keys(cx, "enter");
+    failed(&p, cx, "new label");
+    edit(&p, cx, |p, window, cx| p.on_action(id, ActionChoice::Delete, window, cx));
+    failed(&p, cx, "menu delete");
+    edit(&p, cx, |p, _, cx| {
+        p.toggle_select(id, false, cx);
+        p.delete_selected(cx);
+    });
+    failed(&p, cx, "bulk delete");
+    edit(&p, cx, |p, _, cx| {
+        p.begin_drag(id, cx);
+        p.drop_rows(Some(1), cx);
+    });
+    failed(&p, cx, "drag and drop");
+    let bulk = see(&p, cx, |p, _| p.bulk_select.clone());
+    let other = see(&p, cx, |p, _| p.states[1].id);
+    edit(&p, cx, |p, _, cx| p.toggle_select(id, false, cx));
+    bulk.update(cx, |_, cx| cx.emit(SelectEvent::Change(other.to_string())));
+    cx.run_until_parked();
+    failed(&p, cx, "bulk move");
+}
+
+#[gpui::test]
+fn outside_change_removes_the_menus_todo(cx: &mut TestAppContext) {
+    let (_tmp, p, cx) = setup(cx);
+    for open in ["quick menu", "action menu"] {
+        hover(cx, margin());
+        hover(cx, on_row());
+        let id = target(&p, cx).unwrap();
+        if open == "quick menu" {
+            keys(cx, "s");
+        } else {
+            cx.simulate_mouse_down(on_row(), MouseButton::Right, Modifiers::default());
+            cx.simulate_mouse_up(on_row(), MouseButton::Right, Modifiers::default());
+            cx.run_until_parked();
+        }
+        assert!(!see(&p, cx, |p, _| matches!(p.overlay, Overlay::None)), "{open} did not open");
+        see(&p, cx, |p, _| p.svc.delete_todo(id).unwrap());
+        edit(&p, cx, |p, _, cx| p.reload_after_outside_write(cx));
+        assert!(see(&p, cx, |p, _| matches!(p.overlay, Overlay::None)), "{open} stayed");
+        keys(cx, "down s");
+        assert!(menu_todo(&p, cx).is_some(), "{open}: the keys reach nothing");
+        keys(cx, "escape");
+    }
+}

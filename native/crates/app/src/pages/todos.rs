@@ -169,6 +169,10 @@ pub struct TodosPage {
     label_filter: Option<i64>,
     loading: bool,
     error: Option<String>,
+    /// A write failed and the reload that follows it has yet to run: that reload keeps the error.
+    write_failed: bool,
+    /// A reload dropped a menu, which may have held the keyboard: the next render takes it back.
+    refocus: bool,
     collapsed: HashSet<i64>,
     /// The row the shortcuts act on. The arrow keys and the pointer both move it; the last one used wins.
     focused: Option<i64>,
@@ -244,6 +248,8 @@ impl TodosPage {
             label_filter: None,
             loading: true,
             error: None,
+            write_failed: false,
+            refocus: false,
             collapsed,
             focused: None,
             pointer: None,
@@ -320,6 +326,7 @@ impl TodosPage {
 
     fn reload(&mut self, cx: &mut Context<Self>) {
         let input = ListTodosInput { filter: Some(self.filter), project_id: self.project_filter, label_id: self.label_filter, ..Default::default() };
+        let keep_error = std::mem::take(&mut self.write_failed);
         match (self.svc.list_todos(&input), self.svc.list_todo_states(), self.svc.list_todo_projects(), self.svc.list_todo_labels()) {
             (Ok(todos), Ok(states), Ok(projects), Ok(labels)) => {
                 self.selected = prune_selection(&self.selected, &todos);
@@ -334,7 +341,9 @@ impl TodosPage {
                 }
                 self.projects = projects;
                 self.labels = labels;
-                self.error = None;
+                if !keep_error {
+                    self.error = None;
+                }
             }
             (Err(e), ..) | (_, Err(e), ..) | (_, _, Err(e), _) | (.., Err(e)) => self.error = Some(e.to_string()),
         }
@@ -346,7 +355,10 @@ impl TodosPage {
             _ => false,
         };
         if gone {
+            // The action menu's copy timer would otherwise close whatever is opened next.
+            self.copy = self.copy.filter(|c| !c.from_menu);
             self.overlay = Overlay::None;
+            self.refocus = true;
         }
         self.sync_selects(cx);
         cx.notify();
@@ -381,8 +393,10 @@ impl TodosPage {
         cx.notify();
     }
 
+    /// A write failed. The caller reloads next, and the error outlives that reload.
     fn fail(&mut self, e: impl std::fmt::Display) {
         self.error = Some(e.to_string());
+        self.write_failed = true;
     }
 
     /// A write from a shortcut or a menu. It notes a target that the write moves in the list.
@@ -404,6 +418,17 @@ impl TodosPage {
                 return;
             }
         }
+    }
+
+    fn delete_selected(&mut self, cx: &mut Context<Self>) {
+        for id in self.selected.iter().copied().collect::<Vec<_>>() {
+            if let Err(e) = self.svc.delete_todo(id) {
+                self.fail(e);
+                break;
+            }
+        }
+        self.selected.clear();
+        self.reload(cx);
     }
 
     // ---- Drag and drop ----
@@ -1455,19 +1480,7 @@ impl TodosPage {
                     .text_color(col(TN_RED))
                     .cursor_pointer()
                     .hover(|s| s.bg(col(rgba(247, 118, 142, 0.2))))
-                    .on_click(move |_, _, app| {
-                        m_del.update(app, |p, cx| {
-                            let ids: Vec<i64> = p.selected.iter().copied().collect();
-                            for id in ids {
-                                if let Err(e) = p.svc.delete_todo(id) {
-                                    p.fail(e);
-                                    break;
-                                }
-                            }
-                            p.selected.clear();
-                            p.reload(cx);
-                        })
-                    })
+                    .on_click(move |_, _, app| m_del.update(app, |p, cx| p.delete_selected(cx)))
                     .child("Delete"),
             )
             .child(
@@ -1524,6 +1537,9 @@ impl Render for TodosPage {
 impl TodosPage {
     fn list_view(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let me = cx.entity();
+        if std::mem::take(&mut self.refocus) && matches!(self.dialog, Dialog::None) {
+            window.focus(&self.focus);
+        }
         // A real drag that ended outside the list (or was cancelled) leaves nothing behind.
         if self.drag.as_ref().is_some_and(|d| d.held_at.is_none()) && !cx.has_active_drag() {
             self.drag = None;
