@@ -1721,6 +1721,10 @@ impl TodosPage {
 }
 
 #[cfg(test)]
+#[path = "todos_page_tests.rs"]
+mod page_tests;
+
+#[cfg(test)]
 mod tests {
     use super::{parse_collapsed, under_float};
     use gpui::{point, px, size, Bounds};
